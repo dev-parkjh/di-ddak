@@ -208,14 +208,12 @@
               onclick={refresh} disabled={refreshing || loading || analyzing}>
               <RefreshCw size={17} class={refreshing ? 'spin' : ''} />
             </button>
-            {#if import.meta.env.MODE !== 'public'}
-              {#if analyzing}
-                <button class="button outline" onclick={stop}><CodexIcon /> Codex 분석 중지</button>
-              {:else}
-                <button class="button primary" onclick={analyze} disabled={!canAnalyze || loading || refreshing}>
-                  <CodexIcon /> {codex.status === 'connected' ? 'Codex로 분석' : 'Codex 연결'}
-                </button>
-              {/if}
+            {#if analyzing}
+              <button class="button outline" onclick={stop}><CodexIcon /> Codex 분석 중지</button>
+            {:else}
+              <button class="button primary" onclick={analyze} disabled={!canAnalyze || loading || refreshing}>
+                <CodexIcon /> {codex.status === 'connected' ? 'Codex로 분석' : 'Codex 연결'}
+              </button>
             {/if}
           {/if}
         </div>

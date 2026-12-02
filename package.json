@@ -10,13 +10,13 @@
     "node": "^20.19.0 || >=22.12.0"
   },
   "scripts": {
-    "dev": "npm run build && electron .",
+    "dev": "node scripts/dev-desktop.mjs",
     "start": "electron .",
     "web": "vite build --mode local-web && node scripts/serve-web.mjs",
     "web:dev": "vite",
     "web:preview": "vite preview",
     "build": "vite build",
-    "desktop:package": "node node_modules/electron/install.js && npm run build && electron-builder --config electron-builder.cjs --publish never",
+    "desktop:package": "node node_modules/electron/install.js && electron-builder --config electron-builder.cjs --publish never",
     "build:public": "vite build --mode public --outDir dist-public",
     "preview:public": "npm run build:public && node scripts/stage-downloads.mjs dist-public/downloads && vite preview --outDir dist-public --host 127.0.0.1 --port 4174 --strictPort",
     "check": "svelte-check --tsconfig ./tsconfig.json"

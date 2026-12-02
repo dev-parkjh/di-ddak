@@ -8,7 +8,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 // Run the checks with the packaged Electron binary so its ASAR loader and native ABI are used.
 if (process.versions.electron) {
   const archive = process.argv[2];
-  await access(join(archive, 'dist', 'index.html'));
+  const { rendererURL } = await import(pathToFileURL(join(archive, 'electron', 'renderer-url.mjs')));
+  assert.equal(rendererURL(true, 'http://127.0.0.1:5173/'), 'https://dev-parkjh.github.io/di-ddak/');
   await access(join(archive, 'electron', 'preload.cjs'));
   await access(join(archive, 'data', 'card-details.json'));
   const require = createRequire(join(archive, 'package.json'));

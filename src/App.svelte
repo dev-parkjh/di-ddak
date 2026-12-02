@@ -20,8 +20,8 @@
   const api = window.scanner;
   const number = new Intl.NumberFormat('ko-KR');
   const date = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'short', timeStyle: 'short' });
-  const localWeb = import.meta.env.MODE !== 'public' && api.platform === 'local-web';
-  const desktop = import.meta.env.MODE !== 'public' && !localWeb && api.platform !== 'web';
+  const localWeb = api.platform === 'local-web';
+  const desktop = !localWeb && api.platform !== 'web';
   const usb = api.webUsb;
   const canUseDevice = desktop || localWeb || Boolean(usb?.supported);
   const sidebarPreference = 'di-ddak-collection-sidebar-collapsed';

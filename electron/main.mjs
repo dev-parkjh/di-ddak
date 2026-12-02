@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import sharp from 'sharp';
+import { rendererURL } from './renderer-url.mjs';
 import { connect, devices } from './adb.mjs';
 import { isCardSource } from '../shared/card-sources.mjs';
 import { reviewedPrinting } from '../shared/card-printings.mjs';
@@ -22,6 +23,9 @@ import { run as processRun, tesseractPath } from './process.mjs';
 import { analyze, confirmSavedList, importDetails } from './scanner.mjs';
 import { learnSavedRun, referenceIndex, saveReferences, thumbnailEvidence } from './thumbnails.mjs';
 import { collection, csv, latestRun, newRun, readJson, resetRuns, writeJson } from './storage.mjs';
+
+const page = rendererURL(app.isPackaged, process.env.DI_DDAK_DEV_SERVER_URL);
+const isAppPage = url => url?.split('#', 1)[0] === page;
 
 app.setName('디딱');
 const root = app.getPath('userData');
@@ -64,7 +68,7 @@ const result = () => {
 
 function handle(name, callback) {
   ipcMain.handle(name, (event, ...args) => {
-    if (event.sender !== window?.webContents || event.senderFrame !== event.sender.mainFrame) {
+    if (event.sender !== window?.webContents || event.senderFrame !== event.sender.mainFrame || !isAppPage(event.senderFrame?.url)) {
       throw new Error('창을 확인할 수 없습니다.');
     }
     return callback(...args);
@@ -138,10 +142,11 @@ function createWindow() {
     }
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  window.webContents.on('will-navigate', (event) => event.preventDefault());
+  window.webContents.on('will-navigate', (event) => { if (!isAppPage(event.url)) event.preventDefault(); });
+  window.webContents.on('will-redirect', (event) => event.preventDefault());
   window.once('ready-to-show', () => window.show());
   window.on('closed', () => { window = undefined; });
-  return window.loadFile(fileURLToPath(new URL('../dist/index.html', import.meta.url)));
+  return window.loadURL(page);
 }
 
 handle('initial', () => ({ catalog: catalogInfo(), result: result() }));

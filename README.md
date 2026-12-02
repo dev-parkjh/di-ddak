@@ -78,7 +78,7 @@ npm ci
 npm run dev
 ```
 
-`npm run dev`는 UI를 빌드해 Electron에서 실행합니다. 빌드 후에는 `npm start`로 다시 열 수 있습니다. 경로 자동 탐색이 실패하면 `DI_DDAK_ADB`와 `DI_DDAK_TESSERACT` 환경 변수에 각 실행 파일의 절대 경로를 지정할 수 있습니다.
+`npm run dev`는 로컬 Vite 서버를 시작한 뒤 Electron을 연결합니다. UI를 수정하면 창에 바로 반영되고, 앱을 종료하면 서버도 종료됩니다. 설치 앱과 `npm start`는 인터넷에 연결해 [디딱 GitHub Pages](https://dev-parkjh.github.io/di-ddak/)를 엽니다. 두 모드 모두 스캔과 파일 작업에는 Electron의 데스크톱 기능을 사용합니다. 경로 자동 탐색이 실패하면 `DI_DDAK_ADB`와 `DI_DDAK_TESSERACT` 환경 변수에 각 실행 파일의 절대 경로를 지정할 수 있습니다.
 
 Windows에서는 Android SDK의 `platform-tools`와 Tesseract 실행 폴더를 PATH에 추가하세요. Ubuntu·Debian에서는 `sudo apt install adb tesseract-ocr tesseract-ocr-eng`으로 스캔 도구를 설치할 수 있습니다. [Android Platform-Tools](https://developer.android.com/tools/releases/platform-tools) · [Tesseract 설치 안내](https://tesseract-ocr.github.io/tessdoc/Installation.html)
 
