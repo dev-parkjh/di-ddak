@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from 'electron';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -9,7 +9,8 @@ import { isCardSource } from '../shared/card-sources.mjs';
 import { reviewedPrinting } from '../shared/card-printings.mjs';
 import { CARD_ID, fetchCatalog, parseSupplement } from './catalog.mjs';
 import { CARDS, COLORS, CRAFT, META, RELEASE, products, fetchDeckFeed } from './deck-feed.mjs';
-import { adviceCandidates, makePlans } from './deck-plan.mjs';
+import { makePlans } from './deck-plan.mjs';
+import { deckAdviceInput, readDeckAdvice, saveDeckAdvice } from './deck-advice.mjs';
 import { withMasterDecks } from '../shared/master-decks.mjs';
 import { runDeviceScan } from './device-scan.mjs';
 import { personalArt } from './personal-art.mjs';
@@ -18,20 +19,21 @@ import { savedPrintings } from './card-printing-evidence.mjs';
 import { analyzeSavedList, awaitingReview, listEvidence } from './recovery.mjs';
 import { recoverPriorIdentities } from './prior-observations.mjs';
 import { MOSAIC_LAYOUT_VERSION, stitchAndAnalyze } from './mosaic.mjs';
-import { CodexConnection, askCodex } from './codex.mjs';
+import { CodexConnection, askCodex, codexModels, resolveCodexChoice } from './codex.mjs';
 import { run as processRun, tesseractPath } from './process.mjs';
 import { analyze, confirmSavedList, importDetails } from './scanner.mjs';
 import { learnSavedRun, referenceIndex, saveReferences, thumbnailEvidence } from './thumbnails.mjs';
 import { collection, csv, latestRun, newRun, readJson, resetRuns, writeJson } from './storage.mjs';
 
 const page = rendererURL(app.isPackaged, process.env.DI_DDAK_DEV_SERVER_URL);
-const isAppPage = url => url?.split('#', 1)[0] === page;
+const isAppPage = url => url?.split(/[?#]/, 1)[0] === page;
 
 app.setName('디딱');
 const root = app.getPath('userData');
 const pictures = personalArt(root);
 const scans = join(root, 'scans');
 const deckCache = join(root, 'deck-data.json');
+const deckAdviceCache = join(root, 'codex-deck-advice.json');
 const deckSnapshot = fileURLToPath(new URL('../data/decks.json', import.meta.url));
 const thumbnailCache = join(root, 'thumbnails.json');
 let window;
@@ -134,8 +136,8 @@ function createWindow() {
     show: false,
     ...(process.platform === 'darwin'
       ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 19 } }
-      : { titleBarStyle: 'hidden', titleBarOverlay: { color: '#192137', symbolColor: '#ebeff9', height: 52 } }),
-    backgroundColor: '#f4f5f8',
+      : { titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: '#ebeff9', height: 52 } }),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1c' : '#f4f5f8',
     webPreferences: {
       preload: fileURLToPath(new URL('./preload.cjs', import.meta.url)),
       contextIsolation: true, nodeIntegration: false, sandbox: true
@@ -165,18 +167,27 @@ handle('reset-scan', async (id) => {
 
 function getDecks(color) {
   if (color !== '' && !COLORS.includes(color)) throw new Error('카드 색상을 확인해 주세요.');
-  const collectionSnapshot = current ? collection(current, catalog()) : [];
+  const cardCatalog = catalog();
+  const collectionSnapshot = current ? collection(current, cardCatalog) : [];
+  const decks = makePlans(deckFeed, cardCatalog.cards, collectionSnapshot, color);
   return {
-    scanId: current?.id ?? null,
-    incomplete: Boolean(current && (!current.captureComplete
-      || current.items.some((item) => !item.excluded && (item.reason || !item.analyzed)))),
-    publishedAt: deckFeed.publishedAt, fetchedAt: deckFeed.fetchedAt,
-    decks: makePlans(deckFeed, catalog().cards, collectionSnapshot, color),
-    sources: { meta: META, cards: CARDS, crafting: CRAFT, official: RELEASE }
+    view: {
+      scanId: current?.id ?? null,
+      incomplete: Boolean(current && (!current.captureComplete
+        || current.items.some((item) => !item.excluded && (item.reason || !item.analyzed)))),
+      publishedAt: deckFeed.publishedAt, fetchedAt: deckFeed.fetchedAt,
+      decks, sources: { meta: META, cards: CARDS, crafting: CRAFT, official: RELEASE }
+    },
+    input: deckAdviceInput(deckAdviceCache, color, collectionSnapshot, decks)
   };
 }
 
-handle('decks', (color) => getDecks(color));
+handle('decks', async (color) => {
+  const { view, input } = getDecks(color);
+  if (!input) return view;
+  const recommendations = await readDeckAdvice(input).catch(() => []);
+  return { ...view, codexAnalysis: { key: input.key, recommendations } };
+});
 handle('refresh-decks', async () => {
   if (!feedJob) {
     feedJob = fetchDeckFeed().then(async (feed) => {
@@ -197,6 +208,7 @@ handle('open-deck-source', async (url) => {
   await shell.openExternal(url);
 });
 handle('codex-status', () => codex.status());
+handle('codex-models', () => codexModels(codex));
 handle('codex-login', () => codex.login());
 handle('codex-cancel-login', () => codex.cancelLogin());
 handle('codex-logout', async () => {
@@ -204,22 +216,50 @@ handle('codex-logout', async () => {
   return codex.logout();
 });
 handle('codex-stop', () => adviceJob?.abort());
-handle('codex-advice', async (color) => {
+handle('codex-advice', async (color, choice, key, preference = '', requestId) => {
   if (adviceJob) throw new Error('다른 Codex 분석이 진행 중입니다.');
-  const scan = current;
-  const source = deckFeed;
-  const snapshot = getDecks(color);
-  if (!scan || !collection(scan, catalog()).length) {
-    throw new Error('확인된 보유 카드가 필요합니다.');
+  const { view, input } = getDecks(color);
+  if (!view.decks.length) throw new Error('선택한 색상의 추천 후보가 없습니다.');
+  if (!input) throw new Error('확인된 보유 카드가 필요합니다.');
+  // The published renderer and installed Electron bridge can update separately.
+  if (choice !== undefined || key !== undefined) {
+    if (!choice || typeof choice.model !== 'string' || typeof choice.effort !== 'string') {
+      throw new Error('Codex 모델과 추론 수준을 선택해 주세요.');
+    }
+    if (key !== input.key) throw new Error('덱 분석에 사용할 카드풀이 변경되었습니다.');
   }
-  if (!snapshot.decks.length) throw new Error('선택한 색상의 추천 후보가 없습니다.');
+  if (typeof preference !== 'string' || preference.length > 1000) {
+    throw new Error('덱 추천 기준은 1,000자 이내로 입력해 주세요.');
+  }
   const controller = new AbortController();
   adviceJob = controller;
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]);
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(300_000)]);
+  const contents = window.webContents;
+  function publish(stage) {
+    if (typeof requestId !== 'string' || requestId.length > 64 || signal.aborted || contents.isDestroyed()) return;
+    try {
+      contents.send('codex-advice-progress', { requestId, stage });
+    } catch {
+      // The renderer frame can disappear while analysis is running.
+    }
+  }
+  function ensureCurrent() {
+    if (signal.aborted || view.scanId !== current?.id || input.key !== getDecks(color).input?.key) {
+      throw new Error('카드풀이 변경됐거나 분석이 중지되었습니다.');
+    }
+  }
   try {
-    const candidates = adviceCandidates(snapshot.decks);
-    const recommendations = await askCodex(codex, candidates, signal);
-    if (scan !== current || source !== deckFeed || signal.aborted) throw new Error('카드풀이 변경됐거나 분석이 중지되었습니다.');
+    const saved = await readDeckAdvice(input);
+    ensureCurrent();
+    if (saved.length && !preference.trim()) return saved;
+    publish('connecting');
+    const selected = await resolveCodexChoice(codex, choice);
+    ensureCurrent();
+    const recommendations = await askCodex(codex, input.candidates, signal, selected, preference.trim(), () => publish('comparing'));
+    ensureCurrent();
+    publish('saving');
+    await saveDeckAdvice(input, recommendations);
+    ensureCurrent();
     return recommendations;
   } finally {
     adviceJob = null;

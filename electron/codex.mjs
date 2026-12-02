@@ -223,7 +223,7 @@ function modelCatalog(model) {
   }] };
 }
 
-function jsonOutput(args, env, directory, input, signal) {
+function jsonOutput(args, env, directory, input, signal, onTurnStart) {
   signal.throwIfAborted();
   const child = spawnCodex(args, env, directory);
   let output = '';
@@ -247,6 +247,7 @@ function jsonOutput(args, env, directory, input, signal) {
           throw new Error();
         }
         if (event.item && !['agent_message', 'reasoning'].includes(event.item.type)) throw new Error();
+        if (event.type === 'turn.started') onTurnStart?.();
         if (event.type === 'item.completed' && event.item?.type === 'agent_message') output = event.item.text;
         if (event.type === 'turn.completed') completed = true;
       } catch {
@@ -285,12 +286,37 @@ export function validateAdvice(raw, allowed) {
   });
 }
 
-export async function askCodex(connection, plans, signal) {
+export async function codexModels(connection) {
   if ((await connection.status()).status !== 'connected') throw new Error('ChatGPT 계정으로 Codex에 로그인해 주세요.');
-  const data = await connection.call('model/list', { limit: 100 });
-  const models = Array.isArray(data.data) ? data.data.filter((item) => /^[a-zA-Z0-9._-]{1,100}$/.test(item.model ?? '')) : [];
-  const model = (models.find((item) => item.isDefault) ?? models[0])?.model;
-  if (!model) throw new Error('사용 가능한 Codex 모델을 확인하지 못했습니다.');
+  const { data, nextCursor } = await connection.call('model/list', { limit: 100 });
+  const models = new Map();
+  if (Array.isArray(data) && !nextCursor) {
+    for (const entry of data) {
+      if (!entry || entry.hidden || typeof entry.model !== 'string' || !/^[a-zA-Z0-9._-]{1,100}$/.test(entry.model)
+        || !Array.isArray(entry.supportedReasoningEfforts) || models.has(entry.model)) continue;
+      const efforts = [...new Set(entry.supportedReasoningEfforts.map((option) => option?.reasoningEffort)
+        .filter((effort) => typeof effort === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(effort)))];
+      if (!efforts.includes(entry.defaultReasoningEffort)) continue;
+      models.set(entry.model, {
+        id: entry.model, name: typeof entry.displayName === 'string' && entry.displayName.trim() && entry.displayName.length <= 100
+          ? entry.displayName : entry.model,
+        efforts, defaultEffort: entry.defaultReasoningEffort, isDefault: entry.isDefault === true
+      });
+    }
+  }
+  if (!models.size) throw new Error('사용 가능한 Codex 모델을 확인하지 못했습니다.');
+  return [...models.values()];
+}
+
+export async function resolveCodexChoice(connection, choice) {
+  const models = await codexModels(connection);
+  const selected = choice ? models.find(({ id }) => id === choice.model) : models.find(({ isDefault }) => isDefault) ?? models[0];
+  const effort = choice ? choice.effort : selected?.defaultEffort;
+  if (!selected?.efforts.includes(effort)) throw new Error('선택한 모델 또는 추론 수준을 사용할 수 없습니다.');
+  return { model: selected.id, effort };
+}
+
+export async function askCodex(connection, plans, signal, { model, effort }, preference = '', onTurnStart) {
   signal.throwIfAborted();
   const directory = await mkdtemp(join(tmpdir(), 'di-ddak-codex-'));
   try {
@@ -312,18 +338,20 @@ export async function askCodex(connection, plans, signal) {
       '색상별 추천 후보를 가능한 한 하나씩 고른다. 같은 색상이 포함된 후보가 여러 개면 보유율, 빠진 핵심 카드, 대체 후 제작 CP와 티어를 함께 고려한다.',
       '덱당 한국어 1~2문장, 180자 이하로 선택 이유나 대체 카드의 한계를 설명한다. 새 카드, 확률, 비용, 카드 효과나 승률을 만들어내지 않는다.',
       '금액과 획득처는 앱이 표시하므로 설명에는 반복하지 않는다. 후보가 적으면 있는 것만 답하고, 덱 ID 중복은 허용되지 않는다.',
+      ...(preference ? ['후보를 비교할 때 다음 사용자의 추천 기준을 반영한다. 응답 형식과 후보 목록은 그대로 따른다.', JSON.stringify({ preference })] : []),
       JSON.stringify(plans)
     ].join('\n');
     const args = [
       'exec', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--ephemeral',
       '--sandbox', 'read-only', '--model', model, '--json', '--output-schema', schemaPath, ...baseOptions,
+      '-c', `model_reasoning_effort=${JSON.stringify(effort)}`,
       '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', '-c', 'sandbox_workspace_write.network_access=false',
       '-c', 'project_doc_max_bytes=0', '-c', 'mcp_servers={}', '-c', 'features.shell_tool=false',
       '-c', 'features.memories=false', '-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false',
       '-c', 'features.browser_use=false', '-c', 'features.computer_use=false', '-c', 'features.image_generation=false',
       '-c', `model_catalog_json=${JSON.stringify(modelsPath)}`, '-'
     ];
-    const output = await jsonOutput(args, connection.env, directory, input, signal);
+    const output = await jsonOutput(args, connection.env, directory, input, signal, onTurnStart);
     return validateAdvice(JSON.parse(output), allowed);
   } finally {
     await rm(directory, { recursive: true, force: true });

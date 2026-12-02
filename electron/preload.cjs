@@ -7,11 +7,17 @@ contextBridge.exposeInMainWorld('scanner', {
   refreshDecks: invoke('refresh-decks'),
   openDeckSource: invoke('open-deck-source'),
   codexStatus: invoke('codex-status'),
+  codexModels: invoke('codex-models'),
   codexLogin: invoke('codex-login'),
   codexCancelLogin: invoke('codex-cancel-login'),
   codexLogout: invoke('codex-logout'),
   codexAdvice: invoke('codex-advice'),
   codexStop: invoke('codex-stop'),
+  onCodexAdviceProgress(callback) {
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on('codex-advice-progress', listener);
+    return () => ipcRenderer.removeListener('codex-advice-progress', listener);
+  },
   onCodexChange(callback) {
     const listener = (_event, status) => callback(status);
     ipcRenderer.on('codex-changed', listener);
