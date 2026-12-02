@@ -50,6 +50,10 @@ export function gameCardSearchTexts(id: string, printingIds: string[]) {
   })));
 }
 
+export function koreanGameCardTexts(): GameCardText[] {
+  return [...Object.values(cards), ...Object.values(printings)].flatMap(({ ko }) => ko ? [ko] : []);
+}
+
 export function localizedSymbol(src: string, language: CardLanguage): string {
   return symbols[src]?.[language] ?? src;
 }

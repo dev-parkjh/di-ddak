@@ -4,7 +4,7 @@ import type { CollectionPrinting } from './collection-printings';
 const overscan = 2;
 const captionHeight = 60;
 
-export function collectionGalleryLayout(width: number, targetWidth: number, showRelations: boolean, showPrintings: boolean) {
+export function collectionGalleryLayout(width: number, targetWidth: number, showPrintings: boolean) {
   const compact = targetWidth <= 540;
   const minWidth = compact ? 125 : 152;
   const columnGap = compact ? 9 : 13;
@@ -13,7 +13,7 @@ export function collectionGalleryLayout(width: number, targetWidth: number, show
   const columns = Math.max(1, Math.floor((targetWidth - inset * 2 + columnGap) / (minWidth + columnGap)));
   const faceWidth = Math.max(0, (width - inset * 2 - (columns - 1) * columnGap) / columns);
   const caption = captionHeight + (showPrintings ? 18 : 0);
-  const rowHeight = faceWidth * 7 / 5 + caption + (showRelations ? 24 : 0);
+  const rowHeight = faceWidth * 7 / 5 + caption;
   return { columns, rowHeight, rowGap, stride: rowHeight + rowGap, inset, columnGap, captionHeight: caption };
 }
 

@@ -13,14 +13,14 @@
   import { localCardArt, localCardEffects } from './lib/personal-art';
   import { openCardDetail } from './lib/card-detail-transition';
   import { cardArtCandidates } from './lib/card-details';
-  import { buildCardRelations } from './lib/card-relations';
+  import { CARD_EFFECT_GROUPS, CARD_EFFECT_OPTIONS } from './lib/collection-effects';
   import { collectionGalleryLayout, collectionGalleryRows, collectionGalleryTiles, type GalleryCard } from './lib/collection-gallery';
   import { collectionPrintingCounts, collectionPrintingQuantity, isOwnedPrintingItem } from './lib/collection-printings';
-  import { collectionViewUrl, type CollectionView } from './lib/collection-url';
+  import type { CollectionView } from './lib/collection-url';
   import { printingFace } from './lib/game-faces';
   import {
     COLOR_LABELS, TYPE_LABELS, buildCollectionSearch, collectionFacets, collectionQuantityLabel, emptyCollectionFilters,
-    filterCollection, productLabel, relatedCollectionMatches, type CollectionCard, type CollectionFacetField, type CollectionSort, type ScanCoverage, type Scope
+    filterCollection, productLabel, type CollectionCard, type CollectionFacetField, type CollectionSort, type ScanCoverage, type Scope
   } from './lib/collection-catalog';
 
   let { collection, scan, coverage = 'complete', dropRates, onReview, layoutWidth, view = $bindable(), ready, scope, scopeCounts, scopeDocked,
@@ -37,6 +37,8 @@
   const printingIndicatorDuration = 150;
   type FacetOption = { value: string; label: string };
   type FacetGroup = { field: CollectionFacetField; label: string; options: FacetOption[]; extraOptions?: FacetOption[]; disabled?: boolean };
+  const effectPreviewKeys = ['jamming', 'when-attacking', 'draw', 'reboot', '블로커', '진화시'];
+  const effectPreview = effectPreviewKeys.flatMap(value => CARD_EFFECT_OPTIONS.filter(option => option.value === value));
   const quantityOptions: FacetOption[] = [
     { value: '1', label: '1장' }, { value: '2', label: '2장' },
     { value: '3', label: '3장' }, { value: '4+', label: '4장 이상' }
@@ -52,6 +54,7 @@
   const filters = $derived(view.filters);
   const showPrintings = $derived(view.showPrintings);
   let advancedOpen = $state(false);
+  let effectsExpanded = $state(false);
   let packsExpanded = $state(false);
   let opened = $state.raw<{ key: string; trigger: HTMLButtonElement }>();
   let focusedKey = $state('');
@@ -75,24 +78,23 @@
   const packOptions = $derived(facets.packs.map(value => ({ value, label: productLabel(value) })));
   const quantityAvailable = $derived(scope !== 'missing' && coverage !== 'none');
   const facetGroups: FacetGroup[] = $derived([
+    { field: 'effect', label: '카드 효과', options: CARD_EFFECT_OPTIONS },
     { field: 'type', label: '카드 종류', options: facets.types.map(value => ({ value, label: TYPE_LABELS[value] || value })) },
     { field: 'level', label: '레벨', options: facets.levels.map(level => ({ value: String(level), label: 'Lv.' + level })) },
     { field: 'rarity', label: '레어리티', options: facets.rarities.map(value => ({ value, label: value })) },
     { field: 'pack', label: '획득 상품', options: packOptions.slice(0, packPreviewCount), extraOptions: packOptions.slice(packPreviewCount) },
     { field: 'quantity', label: '보유 수량', options: catalogOnly ? [] : quantityOptions, disabled: !quantityAvailable }
   ]);
-  const cardRelations = $derived(buildCardRelations(collection));
   const search = $derived(buildCollectionSearch(collection, localEffects));
   const hasSearchQuery = $derived(Boolean(filters.query.trim()));
-  const related = $derived(view.showRelated && hasSearchQuery ? relatedCollectionMatches(collection, filters.query, cardRelations, search) : undefined);
-  const results = $derived(filterCollection(scoped, filters, view.sort, related, hasSearchQuery ? search : undefined));
+  const results = $derived(filterCollection(scoped, filters, view.sort, hasSearchQuery || filters.effect.length ? search : undefined));
   const filterTags = $derived(facetGroups.flatMap(({ field, options, extraOptions = [] }) => {
     const choices = [...options, ...extraOptions];
     return filters[field].map(value => ({ field, value, label: choices.find(option => option.value === value)?.label ?? value }));
   }));
   const filtered = $derived(Boolean(hasSearchQuery || filters.colors.length || filterTags.length));
   const selected = $derived((ready || opened) && view.cardId ? collection.find(card => card.id === view.cardId) : undefined);
-  const grid = $derived(collectionGalleryLayout(galleryWidth || layoutWidth, layoutWidth || galleryWidth, Boolean(related?.size), showPrintings));
+  const grid = $derived(collectionGalleryLayout(galleryWidth || layoutWidth, layoutWidth || galleryWidth, showPrintings));
   const ownedByCard = $derived.by(() => {
     const groups = new Map<string, Item[]>();
     if (!showPrintings) return groups;
@@ -122,8 +124,8 @@
   const galleryRowCount = $derived(Math.ceil(galleryOrder.length / galleryColumns));
   const selectedTile = $derived(selected ? matchingGalleryTile(selected.id, view.printingId) : undefined);
   const selectedIndex = $derived(selectedTile?.index ?? -1);
-  const previousCard = $derived(galleryOrder[selectedIndex - 1]?.key);
-  const nextCard = $derived(selectedIndex < 0 ? undefined : galleryOrder[selectedIndex + 1]?.key);
+  const previousCard = $derived(galleryOrder[selectedIndex - 1]);
+  const nextCard = $derived(selectedIndex < 0 ? undefined : galleryOrder[selectedIndex + 1]);
   const galleryCards = $derived.by(() => {
     const { start, end } = visibleRange ?? { start: 0, end: galleryColumns * 2 };
     if (!focusedKey && !selectedTile && !opened && !morphTargetKey) return galleryOrder.slice(start, end);
@@ -284,11 +286,10 @@
   }
 
   function openGalleryCard(button: HTMLButtonElement, tile: GalleryCard) {
-    const printing = tile.printing ?? cardPrintings(tile.card.id)[0];
-    void openCardDetail(button, trigger => {
+    openCardDetail(button, trigger => {
       opened = { key: tile.key, trigger };
       selectTile(tile);
-    }, printing && printingFace(printing));
+    });
   }
 
   function galleryButton(key: string) {
@@ -393,7 +394,7 @@
         {/if}
         <button type="button" class="facet-choice printing-toggle" aria-pressed={showPrintings} aria-disabled={switchingPrintings}
           aria-controls={results.length ? 'collection-card-results' : undefined} onclick={togglePrintings}>
-          레어도 펼쳐보기
+          가공별로 보기
         </button>
       </div>
 
@@ -402,18 +403,48 @@
           <div class="advanced-filters">
             {#each facetGroups as { field, label, options, extraOptions, disabled } (field)}
               {#if options.length}
-                <div class="facet-row" role="group" aria-labelledby={`collection-facet-${field}`}>
+                <div class="facet-row" class:effect-expanded={field === 'effect' && effectsExpanded}
+                  role="group" aria-labelledby={`collection-facet-${field}`}>
                   <span class="facet-heading" id={`collection-facet-${field}`}>{label}</span>
                   <div class="facet-options">
-                    {#each options as option (option.value)}
-                      {@render facetButton(field, option, disabled)}
-                    {/each}
+                    {#if field === 'effect'}
+                      {@const extraSelected = filters.effect.filter(value => !effectPreviewKeys.includes(value)).length}
+                      <button type="button" class="facet-disclosure" aria-expanded={effectsExpanded} aria-controls="collection-effect-options"
+                        onclick={() => effectsExpanded = !effectsExpanded}>
+                        {effectsExpanded ? '효과 접기' : `효과 전체 ${options.length}개 보기`}
+                        {#if !effectsExpanded && extraSelected}<span class="extra-selection">{extraSelected}개 선택</span>{/if}
+                        <ChevronDown size={14} aria-hidden="true" />
+                      </button>
+                      {#if !effectsExpanded}
+                        {#each effectPreview as option (option.value)}
+                          {@render facetButton(field, option)}
+                        {/each}
+                      {/if}
+                      <div class="effect-groups" id="collection-effect-options" hidden={!effectsExpanded}>
+                        {#each CARD_EFFECT_GROUPS as group (group.label)}
+                          {#if group.options.length}
+                            <div class="effect-group" role="group" aria-label={group.label}>
+                              <span class="effect-group-label" aria-hidden="true">{group.label}</span>
+                              <div class="facet-options">
+                                {#each group.options as option (option.value)}
+                                  {@render facetButton(field, option)}
+                                {/each}
+                              </div>
+                            </div>
+                          {/if}
+                        {/each}
+                      </div>
+                    {:else}
+                      {#each options as option (option.value)}
+                        {@render facetButton(field, option, disabled)}
+                      {/each}
+                    {/if}
                     {#if extraOptions?.length}
                       {@const extraSelected = extraOptions.filter(({ value }) => filters[field].includes(value)).length}
-                      <button type="button" class="pack-disclosure" aria-expanded={packsExpanded} aria-controls="collection-extra-packs"
+                      <button type="button" class="facet-disclosure" aria-expanded={packsExpanded} aria-controls="collection-extra-packs"
                         onclick={() => packsExpanded = !packsExpanded}>
                         {packsExpanded ? '접기' : `${extraOptions.length}개 더 보기`}
-                        {#if !packsExpanded && extraSelected}<span class="pack-selection">{extraSelected}개 선택</span>{/if}
+                        {#if !packsExpanded && extraSelected}<span class="extra-selection">{extraSelected}개 선택</span>{/if}
                         <ChevronDown size={14} aria-hidden="true" />
                       </button>
                       <div class="facet-options extra-packs" id="collection-extra-packs" hidden={!packsExpanded}>
@@ -451,9 +482,6 @@
         onclick={() => view.filters = emptyCollectionFilters()}>
         <RotateCcw size={13} aria-hidden="true" /> 초기화
       </button>
-      <button type="button" class="facet-choice" aria-pressed={hasSearchQuery && view.showRelated} disabled={!hasSearchQuery}
-        title={hasSearchQuery ? '검색한 카드의 진화 계열, 그룹, 효과 연계 카드를 함께 표시합니다.' : '카드를 검색하면 관련 카드를 볼 수 있습니다.'}
-        onclick={() => view.showRelated = !view.showRelated}>관련 카드 보기</button>
       <div class="card-sort">
         <Select label="카드 정렬" options={visibleSortOptions} bind:value={view.sort} />
       </div>
@@ -463,19 +491,18 @@
   {#if results.length}
     <div class="gallery-region">
       <ul class="card-gallery" id="collection-card-results" aria-busy={switchingPrintings}
-        role="list" aria-label={showPrintings ? '검색된 카드와 판본' : '검색된 카드'} bind:this={gallery}
+        role="list" aria-label={showPrintings ? '검색된 카드와 가공' : '검색된 카드'} bind:this={gallery}
         style:grid-template-columns={`repeat(${galleryColumns}, minmax(0, 1fr))`}
         style:grid-template-rows={`repeat(${galleryRowCount}, ${grid.rowHeight}px)`}
         style:gap={`${grid.rowGap}px ${grid.columnGap}px`} style:padding-inline={`${grid.inset}px`}
         style:--caption-height={`${grid.captionHeight}px`}>
         {#each galleryCards as tile (tile.key)}
           {@const { card, index, key, printing, quantity, unassigned } = tile}
-          {@const relation = related?.get(card.id)}
           {@const rarity = printing?.rarity || card.rarity}
           {@const face = printing && printingFace(printing)}
           {@const images = face ? [face] : !printing || printing.kind === 'base' ? cardArtCandidates(card.id, localImages[card.id], card.image) : []}
           {@const unknown = Boolean(printing && quantity === null)}
-          {@const unassignedLabel = unassigned ? `판본 미확인 ${number.format(unassigned)}장` : ''}
+          {@const unassignedLabel = unassigned ? `가공 미확인 ${number.format(unassigned)}장` : ''}
           <li data-card-key={key} aria-setsize={galleryOrder.length} aria-posinset={index + 1}
             style:grid-row={Math.floor(index / galleryColumns) + 1} style:grid-column={index % galleryColumns + 1}>
             <button class="card-tile" class:unowned={!catalogOnly && !quantity} aria-haspopup="dialog"
@@ -484,8 +511,8 @@
               onkeydown={(event) => moveCardFocus(event, index)}
               aria-label={[card.name, card.id, printing?.label,
                 catalogOnly ? '' : unknown ? '보유 수량 미확인' : collectionQuantityLabel(quantity, coverage),
-                unassignedLabel, relation, '상세 보기'].filter(Boolean).join(', ')}>
-              <span class="card-face"><CollectionArt {images} /></span>
+                unassignedLabel, '상세 보기'].filter(Boolean).join(', ')}>
+              <span class="card-face"><CollectionArt {images} surface={printing?.surface} foilPlaying={!selected} /></span>
               <span class="card-caption" class:with-printing={Boolean(printing)}>
                 <span class="card-name" title={card.name}>{card.name}</span>
                 {#if printing}<span class="printing-name" title={printing.label}>{printing.label}</span>{/if}
@@ -496,7 +523,6 @@
                   </span>
                 {/if}
               </span>
-              {#if relation}<span class="relation-badge">{relation}</span>{/if}
             </button>
           </li>
         {/each}
@@ -534,7 +560,6 @@
   <CollectionCardDetail card={selected} trigger={opened?.trigger}
     local={localImages[selected.id]} gameEffects={localEffects[selected.id]} quantity={catalogOnly ? undefined : quantityLabel(selected)} {scan} {coverage} {onReview}
     initialPrintingId={view.printingId} onPrintingChange={(id) => view.printingId = id}
-    getShareUrl={() => collectionViewUrl(window.location.href, view).href}
     navigation={{ previous: previousCard, next: nextCard, select: selectAdjacentCard }}
     {prepareMorphTarget} {dropRates} onClose={closeGalleryDetail} />
 {/if}
@@ -592,7 +617,7 @@
   .filter-collapse-content { min-block-size: 0; overflow: clip; overflow-clip-margin: 5px; }
   .advanced-filters, .filter-tags { margin-block-start: 12px; }
   .advanced-filters { border: 1px solid var(--panel-border); border-radius: 7px; background: light-dark(transparent, #333); }
-  .extra-packs[hidden] { display: none; }
+  .extra-packs[hidden], .effect-groups[hidden] { display: none; }
   .facet-row { display: grid; grid-template-columns: 88px minmax(0, 1fr); }
   .facet-row + .facet-row { border-block-start: 1px solid var(--section-divider); }
   .facet-heading {
@@ -602,14 +627,16 @@
   .facet-row:first-child .facet-heading { border-start-start-radius: 6px; }
   .facet-row:last-child .facet-heading { border-end-start-radius: 6px; }
   .facet-row > .facet-options { padding: 8px 10px; }
-  .extra-packs { flex-basis: 100%; }
-  .pack-disclosure {
+  .extra-packs, .effect-groups { flex-basis: 100%; }
+  .effect-groups { display: grid; gap: 10px; min-width: 0; padding-block: 2px 4px; }
+  .effect-group-label { display: block; margin-block-end: 5px; color: var(--muted); font-size: 11px; font-weight: 650; }
+  .facet-disclosure {
     display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 4px 7px;
     border: 0; border-radius: 6px; background: transparent; color: var(--accent); font-size: 12px; font-weight: 650;
   }
-  .pack-disclosure:hover { background: var(--wash); }
-  .pack-disclosure[aria-expanded="true"] :global(svg) { transform: rotate(180deg); }
-  .pack-selection { color: var(--muted); font-size: 11px; }
+  .facet-disclosure:hover { background: var(--wash); }
+  .facet-disclosure[aria-expanded="true"] :global(svg) { transform: rotate(180deg); }
+  .extra-selection { color: var(--muted); font-size: 11px; }
   .filter-tags button {
     display: inline-flex; align-items: center; gap: 5px; border-radius: 5px;
     padding: 3px 6px; min-height: 26px; border: 1px solid light-dark(#ccd4f2, transparent);
@@ -679,16 +706,16 @@
   .card-tile.unowned .card-quantity { color: var(--muted); }
   .card-quantity.unknown { color: var(--muted); font-size: 11px; }
   .meta-rule { flex: none; width: 1px; height: 9px; background: light-dark(#bec7d4, #666664); }
-  .relation-badge { flex: none; display: inline-block; border-radius: 4px; padding: 2px 5px; background: var(--wash); color: var(--accent); font-size: 11px; font-weight: 650; line-height: 16px; }
-  .card-tile .relation-badge { margin-top: 4px; }
 
   @container collection (max-width: 540px) {
     .explorer-controls { --inset: 13px; }
     .facet-row { grid-template-columns: 76px minmax(0, 1fr); }
     .facet-heading, .facet-row > .facet-options { padding-inline: 8px; }
+    .facet-row.effect-expanded { grid-template-columns: minmax(0, 1fr); }
+    .effect-expanded .facet-heading { padding-block: 8px; border-start-end-radius: 6px; }
   }
   @media (pointer: coarse) {
-    .facet-choice, .pack-disclosure { min-height: 44px; }
+    .facet-choice, .facet-disclosure { min-height: 44px; }
     .card-sort { --select-height: 44px; }
     .facet-heading { padding-block-start: 20px; }
   }

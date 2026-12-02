@@ -1,21 +1,29 @@
 <script lang="ts">
+  import GameCardSurface from './GameCardSurface.svelte';
   import GameCardFoil from './GameCardFoil.svelte';
   import GameCardEffect from './GameCardEffect.svelte';
-  import { platePaths, portraitCorners, securityRims, type GameFace } from '../lib/game-face-layout';
+  import { frameUnderlayRadius, platePaths, portraitCorners, securityRims, type GameFace } from '../lib/game-face-layout';
   import { cardLanguages, type CardLanguage } from '../lib/game-card-localization';
+  import type { CardSurface } from '../lib/collection-printings';
+  import type { FoilStatus } from '../lib/game-foil';
 
-  let { face, assetUrl, title, language = 'ko', thumbnail = false, foilPrintingId, foilEnabled = true, onFoilPrepared, onAssetError }: {
+  let { face, assetUrl, title, language = 'ko', thumbnail = false, foilPrintingId, surface,
+    foilEnabled = true, foilPlaying = true, onFoilStatus, onAssetError }: {
     face: GameFace;
     assetUrl: (path: string) => string;
     title?: string;
     language?: CardLanguage;
     thumbnail?: boolean;
     foilPrintingId?: string;
+    surface?: CardSurface;
     foilEnabled?: boolean;
-    onFoilPrepared?: (prepared: boolean) => void;
+    foilPlaying?: boolean;
+    onFoilStatus?: (status: FoilStatus) => void;
     onAssetError?: () => void;
   } = $props();
 
+  const underlayId = $props.id();
+  const underlayClip = `url(#${underlayId})`;
   const art = $derived(assetUrl(face.art));
   // Exported full-card artwork precedes the cost icons and other small symbols.
   const frameCount = $derived.by(() => {
@@ -33,14 +41,19 @@
 
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 367 512" width="367" height="512"
   class="game-card-face" class:thumbnail role={thumbnail ? 'img' : 'group'} aria-label={name} lang={language}>
+  {#if frameCount}
+    <defs><clipPath id={underlayId}><rect width="367" height="512" rx={frameUnderlayRadius} /></clipPath></defs>
+  {/if}
   {#snippet artwork()}
-    <image href={art} width="367" height="512" preserveAspectRatio="none" aria-hidden="true" onerror={onAssetError} />
-    {#each face.symbols.slice(0, frameCount) as layer}
-      <image href={assetUrl(layer.src)} width="367" height="512" preserveAspectRatio="none" aria-hidden="true" onerror={onAssetError} />
+    <image href={art} width="367" height="512" preserveAspectRatio="none" aria-hidden="true"
+      clip-path={frameCount ? underlayClip : undefined} onerror={onAssetError} />
+    {#each face.symbols.slice(0, frameCount) as layer, index}
+      <image href={assetUrl(layer.src)} width="367" height="512" preserveAspectRatio="none" aria-hidden="true"
+        clip-path={index < frameCount - 1 ? underlayClip : undefined} onerror={onAssetError} />
     {/each}
   {/snippet}
   {#if foilPrintingId && !thumbnail}
-    <GameCardFoil printingId={foilPrintingId} enabled={foilEnabled} onPrepared={onFoilPrepared}
+    <GameCardFoil printingId={foilPrintingId} enabled={foilEnabled} playing={foilPlaying} onStatus={onFoilStatus}
       urls={foilUrls} children={artwork} />
   {:else}
     {@render artwork()}
@@ -98,6 +111,9 @@
   {#each face.rules as rule}
     <GameCardEffect {rule} {language} />
   {/each}
+  {#if surface && foilEnabled}
+    <GameCardSurface {surface} playing={foilPlaying} />
+  {/if}
 </svg>
 
 <style>
@@ -138,6 +154,7 @@
   }
 
   .game-card-face {
+    --game-card-effect-fade-duration: 600ms;
     display: block;
     width: 100%;
     height: auto;

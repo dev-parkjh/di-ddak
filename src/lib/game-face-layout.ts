@@ -1,5 +1,8 @@
 import type { GameFaceRule } from './game-effect-layout';
 
+// Keep the artwork inside the frame's antialiased corners so its backing cannot show through.
+export const frameUnderlayRadius = 20;
+
 export type FaceImage = {
   src: string;
   x: number;

@@ -193,7 +193,7 @@ def export_card_display(manifest, bundles, output, known):
             if not entry:
                 continue
             if 'image' in entry:
-                raise ValueError(f'같은 판본 이미지가 여러 장입니다: {key}')
+                raise ValueError(f'같은 가공 이미지가 여러 장입니다: {key}')
             if entry['kind'] == 'base' and entry == printings[card][0]:
                 entry['image'] = f'game-card-art/{card}.webp'
                 continue
@@ -213,7 +213,7 @@ def export_card_display(manifest, bundles, output, known):
     for name, records in [('cards.json', display), ('printings.json', printings)]:
         payload = json.dumps(records, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         atomic_write(output / name, payload.encode('utf-8') + b'\n')
-    print(f'카드 수치 {len(display)}종 · 판본 원본 {len(images)}종 · {output}')
+    print(f'카드 수치 {len(display)}종 · 가공 원본 {len(images)}종 · {output}')
 
 
 def extract(manifest, bundles, output, known):
@@ -306,7 +306,7 @@ def main():
     parser.add_argument('--output', type=Path)
     exports = parser.add_mutually_exclusive_group()
     exports.add_argument('--illustrations', action='store_true', help='웹 상세용 대표 원화를 저장')
-    exports.add_argument('--card-display', action='store_true', help='카드 수치와 판본별 원본을 저장')
+    exports.add_argument('--card-display', action='store_true', help='카드 수치와 가공별 원본을 저장')
     args = parser.parse_args()
     if bool(args.manifest) != bool(args.bundles) or (args.serial and args.manifest):
         parser.error('--manifest 및 --bundles를 같이 제공하거나 USB 기기를 선택하세요.')

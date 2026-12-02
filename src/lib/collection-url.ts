@@ -1,12 +1,12 @@
 import { canonicalCardId } from '../../shared/card-data.mjs';
 import { COLOR_LABELS, emptyCollectionFilters, type CollectionFacetField, type CollectionFilters, type CollectionSort, type Scope } from './collection-catalog';
+import { isCollectionEffect } from './collection-effects';
 import type { Color } from '../model';
 
 export type CollectionView = {
   scope: Scope;
   filters: CollectionFilters;
   sort: CollectionSort;
-  showRelated: boolean;
   showPrintings: boolean;
   cardId: string;
   printingId: string;
@@ -17,7 +17,7 @@ const sorts: readonly CollectionSort[] = ['relevance', 'id', 'name', 'quantity-d
 
 export function emptyCollectionView(): CollectionView {
   return {
-    scope: 'all', filters: emptyCollectionFilters(), sort: 'relevance', showRelated: false,
+    scope: 'all', filters: emptyCollectionFilters(), sort: 'relevance',
     showPrintings: false, cardId: '', printingId: ''
   };
 }
@@ -31,7 +31,7 @@ export function readCollectionView(params: URLSearchParams): CollectionView {
   view.filters.query = params.get('q') ?? '';
   view.filters.colors = uniqueValues(params, 'color').filter((color): color is Color => Object.hasOwn(COLOR_LABELS, color));
   for (const field of facets) view.filters[field] = uniqueValues(params, field);
-  view.showRelated = params.get('related') === '1';
+  view.filters.effect = uniqueValues(params, 'effect').filter(isCollectionEffect);
   view.showPrintings = params.get('printings') === '1';
   view.cardId = canonicalCardId(params.get('card')?.trim().toUpperCase() ?? '');
   view.printingId = view.cardId ? params.get('printing') ?? '' : '';
@@ -46,6 +46,7 @@ export function collectionViewUrl(href: string, view: CollectionView): URL {
   const url = new URL(href);
   const params = new URLSearchParams(url.search);
   const before = params.toString();
+  params.delete('related');
   const { query, colors, ...facets } = view.filters;
   const values = {
     q: query,
@@ -53,7 +54,6 @@ export function collectionViewUrl(href: string, view: CollectionView): URL {
     ...facets,
     scope: view.scope === 'all' ? '' : view.scope,
     sort: view.sort === 'relevance' ? '' : view.sort,
-    related: view.showRelated ? '1' : '',
     printings: view.showPrintings ? '1' : '',
     card: view.cardId,
     printing: view.cardId ? view.printingId : ''

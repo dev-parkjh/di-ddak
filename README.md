@@ -6,8 +6,6 @@ Android의 **DIGIMON ALYSION** 보유 카드 목록을 ADB로 스캔하고, 카�
 
 **카드풀 → 전체**에서 카드 631종의 이미지, 색상, 레벨, 수록 상품과 효과를 확인할 수 있습니다. 전체 보유 목록을 끝까지 스캔하고 검토를 마치면 **미보유**에서 수량이 0인 카드를 볼 수 있습니다. 카드 상세의 **이미지 출처**에서 게임판과 실물판을 바꿔 볼 수 있습니다.
 
-카드 이름이나 번호를 검색하고 **관련 카드 보기**를 켜면 도감 효과에서 서로 언급되는 카드, 도감의 공통 그룹, 확인된 진화 계열이 함께 표시됩니다. 진화 계열은 [토에이 애니메이션의 파트너 디지몬 소개](https://www.toei-anim.co.jp/tv/digimon/character/)와 [레오몬 등장 에피소드](https://www.toei-anim.co.jp/tv/dejimon/episode/summary/47/)를 기준으로 수록했습니다.
-
 카드 상세의 미리보기와 효과 본문은 앱에 포함된 알리시온 게임 문구를 함께 사용합니다. 제목 아래 언어 배지로 한국어, 영어, 일본어, 중국어 간체·번체를 선택할 수 있습니다. 카드풀의 이름과 효과 검색은 현재 표시 언어와 관계없이 다섯 언어를 모두 찾습니다. 한국어 실물판이 확인된 577종은 공식 카드 목록의 이미지로 연결합니다. [디지몬 카드게임 한국 공식 카드 목록](https://digimoncard.co.kr/cardlist)
 
 ### 개발용 Android 게임 리소스 추출
@@ -24,7 +22,7 @@ Windows에서는 `.venv/bin/python` 대신 `.venv\Scripts\python.exe`를 사용�
 
 이미지는 디딱 사용자 데이터의 `game-card-art` 폴더에 저장됩니다. Electron과 `npm run web`의 로컬 웹은 카드풀과 덱 목록에서 이 폴더에 저장된 이미지를 우선 표시합니다. 개인 이미지가 없으면 일반판을 화면에서 조합해 표시합니다.
 
-카드 상세와 판본 미리보기는 선택한 판본의 일러스트, 프레임, 아이콘을 불러와 이름과 효과를 선택한 언어로 배치합니다. 레벨 띠, 효과창, 시큐리티 마크와 키워드 배지는 화면 크기에 맞춰 그립니다. 글꼴과 도형은 판본끼리 공유하고, 위치와 색상은 게임의 판본별 배치를 따릅니다. 재구성 자료가 없는 판본에는 **재구성 이미지 없음**이 표시됩니다.
+카드 상세와 가공 미리보기는 선택한 가공의 일러스트, 프레임, 아이콘을 불러와 이름과 효과를 선택한 언어로 배치합니다. 레벨 띠, 효과창, 시큐리티 마크와 키워드 배지는 화면 크기에 맞춰 그립니다. 글꼴과 도형은 여러 가공에서 공유하고, 위치와 색상은 게임의 가공별 배치를 따릅니다. 재구성 자료가 없는 가공에는 **재구성 이미지 없음**이 표시됩니다.
 
 웹에서 사용하는 소스와 배치 데이터는 `data/game-card-web`에 있습니다. 게임 리소스를 갱신할 때는 다음 명령으로 내보냅니다. PC에 복사해 둔 캐시는 `--manifest 매니페스트.bytes --bundles BundleFiles`로 지정할 수 있습니다.
 
@@ -33,9 +31,9 @@ Windows에서는 `.venv/bin/python` 대신 `.venv\Scripts\python.exe`를 사용�
 .venv/bin/python scripts/export-game-face-web.py
 ```
 
-상세보기의 **판본**에서 일반판, 포일판, 일러스트판을 선택하고 판본별 보유 수량을 볼 수 있습니다. **보유 수량 배지**를 누르면 스캔 항목의 수량과 판본을 수정할 수 있습니다.
+상세보기의 **가공**에서 카드에 제공되는 가공을 선택하고 가공별 보유 수량을 볼 수 있습니다. **보유 수량 배지**를 누르면 스캔 항목의 수량과 가공을 수정할 수 있습니다.
 
-UnityPy가 설치된 환경에서 `python scripts/extract-game-art.py --illustrations`로 고해상도 원화를, `python scripts/extract-game-art.py --card-display`로 카드 수치와 판본 원본을 다시 추출할 수 있습니다. 이후 `node scripts/index-card-printings.mjs`로 판본 인식 자료를 갱신합니다.
+UnityPy가 설치된 환경에서 `python scripts/extract-game-art.py --illustrations`로 고해상도 원화를, `python scripts/extract-game-art.py --card-display`로 카드 수치와 가공 원본을 다시 추출할 수 있습니다. 이후 `node scripts/index-card-printings.mjs`로 가공 인식 자료를 갱신합니다.
 
 `export-game-face-web.py --localizations-only`로 카드 문구와 언어별 글꼴·기호만 갱신할 수 있습니다. 앱은 내보낸 문구를 함께 배포하므로 카드 상세를 읽을 때 휴대폰 연결이 필요 없습니다.
 
@@ -82,6 +80,8 @@ npm run dev
 
 Windows에서는 Android SDK의 `platform-tools`와 Tesseract 실행 폴더를 PATH에 추가하세요. Ubuntu·Debian에서는 `sudo apt install adb tesseract-ocr tesseract-ocr-eng`으로 스캔 도구를 설치할 수 있습니다. [Android Platform-Tools](https://developer.android.com/tools/releases/platform-tools) · [Tesseract 설치 안내](https://tesseract-ocr.github.io/tessdoc/Installation.html)
 
+`npm i` 또는 `npm ci`를 실행하면 개발용 Electron이 자동으로 설치됩니다. `npm run dev`와 `npm start`는 Windows에서 45.4.1을, macOS와 Linux에서 45.5.0을 사용합니다.
+
 ## PC 브라우저에서 사용하기
 
 위 Node.js 환경에서 다음 명령으로 디딱의 로컬 웹 서버를 시작합니다.
@@ -95,7 +95,7 @@ npm run web
 
 - 처음 접속하면 이 PC에 저장된 최근 카드풀을 엽니다. 카드풀과 브라우저에서 수정한 수량은 해당 브라우저의 IndexedDB에 저장됩니다.
 - **카드 스캔**에서 USB 디버깅을 허용한 Android 기기를 선택합니다. PC의 Node 서버가 ADB로 캡처하고 Tesseract로 인식합니다. 웹 스캔의 원본은 디딱 사용자 데이터의 `web-scans` 폴더에 저장됩니다. 스캔 중 페이지를 새로고침하면 진행 상태를 다시 표시합니다.
-- **카드풀**은 이미지 갤러리로 표시됩니다. 통합검색에서 카드 이름, 번호, 판본, 효과, 특성, 수록 상품과 `DP 11000`, `등장 비용 3`, `보유 2장` 같은 수치를 입력할 수 있습니다. 여러 검색어를 공백으로 구분해 입력하거나 상세 필터와 함께 사용할 수 있습니다. 카드를 선택하면 이미지 출처와 정보를 볼 수 있습니다. 상단 왼쪽의 패널 버튼으로 스캔 요약과 도구를 접거나 펼칠 수 있으며, 마지막 상태를 저장합니다.
+- **카드풀**은 이미지 갤러리로 표시됩니다. 통합검색에서 카드 이름, 번호, 가공, 효과, 특성, 수록 상품과 `DP 11000`, `등장 비용 3`, `보유 2장` 같은 수치를 입력할 수 있습니다. 여러 검색어를 공백으로 구분해 입력하거나 상세 필터와 함께 사용할 수 있습니다. 카드를 선택하면 이미지 출처와 정보를 볼 수 있습니다. 상단 왼쪽의 패널 버튼으로 스캔 요약과 도구를 접거나 펼칠 수 있으며, 마지막 상태를 저장합니다.
 
 ## 스캔
 

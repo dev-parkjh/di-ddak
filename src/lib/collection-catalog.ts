@@ -3,7 +3,7 @@ import { cardDirectory } from '../../electron/deck-plan.mjs';
 import { canonicalCardId, products, RARITIES } from '../../shared/card-data.mjs';
 import { cardPrintings } from '../../shared/card-printings.mjs';
 import { cardDetail, cardDisplayStats } from './card-details';
-import { cardNames, normalizeCardText, relationPriority, type CardRelation } from './card-relations';
+import { collectionEffectValues } from './collection-effects';
 import type { CollectionPrinting } from './collection-printings';
 import { gameCardSearchTexts, gameCardUi, gameRuleSections, visibleRuleText } from './game-card-localization';
 import type { Art, Card, CardEffectSection, Color, DeckCard, PackDropRates } from '../model';
@@ -36,7 +36,7 @@ export type CollectionCard = Pick<Card, 'id' | 'name' | 'rarity'> & {
   traits: string[];
 };
 
-export type CollectionFacetField = 'type' | 'rarity' | 'pack' | 'level' | 'quantity';
+export type CollectionFacetField = 'type' | 'rarity' | 'pack' | 'level' | 'effect' | 'quantity';
 
 export type CollectionFilters = {
   query: string;
@@ -46,7 +46,7 @@ export type CollectionFilters = {
 export type CollectionSort = 'relevance' | 'id' | 'name' | 'quantity-desc' | 'quantity-asc' | 'level';
 
 export function emptyCollectionFilters(): CollectionFilters {
-  return { query: '', colors: [], type: [], rarity: [], pack: [], level: [], quantity: [] };
+  return { query: '', colors: [], type: [], rarity: [], pack: [], level: [], effect: [], quantity: [] };
 }
 
 const directory: ReadonlyMap<string, DeckCard & { traits: string[] }> = cardDirectory(snapshot, snapshot.official.cards);
@@ -71,15 +71,17 @@ export function productDropRate(cardId: string, pack: string, printing?: Collect
   if (!Object.hasOwn(rates, pack)) return undefined;
   const table = rates[pack];
   const id = canonicalCardId(cardId);
-  if (!Object.hasOwn(table.cards, id) || printing?.kind === 'promo') return null;
+  if (!Object.hasOwn(table.cards, id)) return null;
   const cardRates = table.cards[id];
   if (!printing) return Object.values(cardRates).reduce((total, rate) => total + rate, 0);
   if (printing.kind === 'alternate') return printing.finish ? cardRates[printing.finish] ?? null : null;
 
   const basicRate = cardRates[printing.rarity];
   if (basicRate === undefined) return null;
-  const hasShinePlus = cardPrintings(id).some(entry => entry.kind === 'foil' && entry.finish === '샤인+');
-  const finishes = hasShinePlus ? table.withShinePlus : table.standard;
+  const shinePlus = cardPrintings(id).filter(entry => entry.finish === '샤인+' && entry.finishPack === pack);
+  // The pack table gives one combined rate when several illustrations share a finish.
+  if (printing.kind === 'promo' && (shinePlus.length !== 1 || shinePlus[0].id !== printing.id)) return null;
+  const finishes = shinePlus.length ? table.withShinePlus : table.standard;
   const multiplier = printing.kind === 'base' ? finishes.base
     : printing.finish === '샤인' ? finishes.shine : printing.finish === '샤인+' ? finishes.shinePlus : undefined;
   return multiplier === undefined ? null : basicRate * multiplier / 100;
@@ -138,8 +140,12 @@ export function collectionFacets(cards: CollectionCard[]) {
   };
 }
 
-type SearchEntry = { identity: string[]; attributes: string[]; rules: string[] };
+type SearchEntry = { identity: string[]; attributes: string[]; rules: string[]; effects: string[] };
 type CollectionSearch = ReadonlyMap<string, SearchEntry>;
+
+function normalizeCardText(value: string): string {
+  return value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
 
 function searchText(text: string): string {
   return text.normalize('NFKC').toLowerCase().replace(
@@ -167,7 +173,7 @@ export function buildCollectionSearch(cards: CollectionCard[],
     const attributes = [card.rarity, stats?.rarity, card.type, card.typeLabel, type, TYPE_LABELS[type],
       ...colors.flatMap(color => [color, COLOR_LABELS[color], CARD_COLOR_NAMES[color],
         ...Object.values(gameCardUi).map(ui => ui.colors[color])]), ...card.traits,
-      ...card.packs.map(productLabel), ...printings.flatMap(printing => [printing.label, printing.rarity]),
+      ...card.packs.map(productLabel), ...printings.flatMap(printing => [printing.label, printing.finish, printing.rarity]),
       ...localized.flatMap(({ text }) => [text.typeLabel, ...text.traits.split(/[|/]/u)]),
       ...effects.map(section => section.label), ...gameRules.map(section => section.label),
       detail?.effects?.sourceLabel, detail?.image?.credit, card.image?.credit];
@@ -196,7 +202,8 @@ export function buildCollectionSearch(cards: CollectionCard[],
       rules: [...new Set([
         ...effects.map(section => searchText(section.text)),
         ...gameRules.map(section => searchText(visibleRuleText(section.runs.map(run => run.text).join(''))))
-      ])]
+      ])],
+      effects: collectionEffectValues(gameRules.flatMap(section => section.runs), effects)
     });
   }
   return index;
@@ -227,34 +234,11 @@ function matchRank(entry: SearchEntry, terms: ReturnType<typeof queryTerms>): nu
   return rank;
 }
 
-export function relatedCollectionMatches(cards: CollectionCard[], query: string,
-  relations: ReadonlyMap<string, ReadonlyMap<string, CardRelation>>, search?: CollectionSearch): ReadonlyMap<string, CardRelation> {
-  const terms = query.trim().split(/\s+/u).map(normalizeCardText).filter(Boolean);
-  const matches = new Map<string, CardRelation>();
-  if (!terms.length) return matches;
-  const id = normalizeCardText(canonicalCardId(query.trim().toUpperCase()));
-  for (const card of cards) {
-    if (normalizeCardText(card.id) !== id && !cardNames(card).some(name => terms.every(term => name.includes(term)))) continue;
-    for (const [other, reason] of relations.get(card.id) ?? []) {
-      const previous = matches.get(other);
-      if (!previous || relationPriority.indexOf(reason) < relationPriority.indexOf(previous)) matches.set(other, reason);
-    }
-  }
-  if (matches.size) {
-    const searchTerms = queryTerms(query);
-    const index = search ?? buildCollectionSearch(cards);
-    for (const id of matches.keys()) {
-      const entry = index.get(id);
-      if (entry && matchRank(entry, searchTerms) !== null) matches.delete(id);
-    }
-  }
-  return matches;
-}
-
 export function filterCollection(cards: CollectionCard[], filters: CollectionFilters, sort: CollectionSort = 'id',
-  related?: ReadonlyMap<string, CardRelation>, search?: CollectionSearch): CollectionCard[] {
+  search?: CollectionSearch): CollectionCard[] {
   const terms = queryTerms(filters.query);
-  const index = terms.length ? search ?? buildCollectionSearch(cards) : undefined;
+  const selectedEffects = filters.effect;
+  const index = terms.length || selectedEffects.length ? search ?? buildCollectionSearch(cards) : undefined;
   const normalizedQuery = normalizeCardText(filters.query);
   const ranks = new Map<string, number>();
   const filtered = cards.filter((card) =>
@@ -266,11 +250,13 @@ export function filterCollection(cards: CollectionCard[], filters: CollectionFil
     (!filters.quantity.length || (card.quantity !== null &&
       filters.quantity.includes(card.quantity >= 4 ? '4+' : String(card.quantity))))
   ).filter(card => {
-    if (!index || related?.has(card.id)) return true;
+    if (!index) return true;
     const entry = index.get(card.id);
-    const rank = entry ? matchRank(entry, terms) : null;
+    if (!entry || (selectedEffects.length && !selectedEffects.some(effect => entry.effects.includes(effect)))) return false;
+    if (!terms.length) return true;
+    const rank = matchRank(entry, terms);
     if (rank === null) return false;
-    ranks.set(card.id, entry?.identity.includes(normalizedQuery) ? -1 : rank);
+    ranks.set(card.id, entry.identity.includes(normalizedQuery) ? -1 : rank);
     return true;
   });
   const compare = (a: CollectionCard, b: CollectionCard) => {
@@ -283,6 +269,5 @@ export function filterCollection(cards: CollectionCard[], filters: CollectionFil
       default: return 0;
     }
   };
-  return filtered.sort((a, b) => Number(related?.has(a.id) ?? false) - Number(related?.has(b.id) ?? false)
-    || compare(a, b) || idOrder.compare(a.id, b.id));
+  return filtered.sort((a, b) => compare(a, b) || idOrder.compare(a.id, b.id));
 }

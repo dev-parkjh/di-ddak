@@ -1,6 +1,8 @@
 **
 !package.json
 !package-lock.json
+!scripts/
+!scripts/electron-runtime.cjs
 !index.html
 !tsconfig.json
 !vite.config.ts

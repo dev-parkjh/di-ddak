@@ -1,6 +1,7 @@
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
+COPY scripts/electron-runtime.cjs ./scripts/
 RUN ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund
 COPY . .
 ARG VITE_RELEASE_REPOSITORY

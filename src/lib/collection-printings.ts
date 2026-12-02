@@ -3,6 +3,8 @@ import type { Item } from '../model';
 
 export type CollectionPrinting = ReturnType<typeof cardPrintings>[number];
 
+export type CardSurface = NonNullable<CollectionPrinting['surface']>;
+
 export function isOwnedPrintingItem(item: Item) {
   return !item.excluded && !item.reason &&
     typeof item.quantity === 'number' && Number.isInteger(item.quantity) && item.quantity > 0;

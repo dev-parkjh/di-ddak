@@ -2,7 +2,7 @@ import { canonicalCardId } from './card-data.mjs';
 import printingCatalog from '../data/game-card-display/printings.json' with { type: 'json' };
 
 const labels = { base: '일반판', foil: '포일판', alternate: '일러스트판', promo: '특별판' };
-/** @typedef {{ id: string, kind: keyof typeof labels, rarity: string, finish?: string, image?: string, faceReference?: string }} Printing */
+/** @typedef {{ id: string, kind: keyof typeof labels, rarity: string, finish?: string, finishPack?: string, surface?: 'gloss' | 'spectrum' | 'prism', image?: string, faceReference?: string }} Printing */
 const printings = /** @type {Record<string, Printing[]>} */ (printingCatalog);
 
 /** @param {string} id */
@@ -11,7 +11,7 @@ export function cardPrintings(id, { gameLabels = false } = {}) {
   if (!Object.hasOwn(printings, key)) return [];
   const entries = printings[key];
   const labelOf = entry => gameLabels && entry.finish
-    ? (entry.kind === 'promo' ? labels.promo + ' · ' : '') + entry.finish
+    ? entry.finish
     : labels[entry.kind];
   const sequence = new Map();
   return entries.map(entry => {
@@ -30,7 +30,7 @@ export function validPrinting(id, printId) {
 export function reviewedPrinting(item, id, printingId) {
   if (printingId === null) return null;
   if (printingId !== undefined) {
-    if (!validPrinting(id, printingId)) throw new Error('선택한 판본을 카드 번호와 다시 확인해 주세요.');
+    if (!validPrinting(id, printingId)) throw new Error('선택한 가공을 카드 번호와 다시 확인해 주세요.');
     return printingId;
   }
   return canonicalCardId(item.id || '') === canonicalCardId(id) ? item.printingId : undefined;

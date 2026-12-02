@@ -10,8 +10,9 @@
     "node": "^20.19.0 || >=22.12.0"
   },
   "scripts": {
+    "postinstall": "node scripts/electron-runtime.cjs --install",
     "dev": "node scripts/dev-desktop.mjs",
-    "start": "electron .",
+    "start": "node scripts/electron-runtime.cjs .",
     "web": "vite build --mode local-web && node scripts/serve-web.mjs",
     "web:dev": "vite",
     "web:preview": "vite preview",
@@ -39,6 +40,7 @@
     "canvaskit-wasm": "0.40.0",
     "electron": "45.5.0",
     "electron-builder": "26.18.0",
+    "electron-windows": "npm:electron@45.4.1",
     "svelte": "5.59.2",
     "svelte-check": "4.7.9",
     "typescript": "5.9.3",

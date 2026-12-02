@@ -175,7 +175,7 @@ def generate(manifest, bundles, output, selected):
     registry = json.loads((DATA / 'game-card-display/printings.json').read_text())
     known = set(registry) | {entry['id'] for rows in registry.values() for entry in rows}
     if selected - known:
-        raise ValueError('도감에 없는 카드 또는 판본: ' + ', '.join(sorted(selected - known)))
+        raise ValueError('도감에 없는 카드 또는 가공: ' + ', '.join(sorted(selected - known)))
     count = 0
     skipped = []
     output.mkdir(exist_ok=True, parents=True)
@@ -189,7 +189,7 @@ def generate(manifest, bundles, output, selected):
             reference_path = DATA / entry['image'] if entry.get('image') else None
             recipe = db.printing(pid)
             if game_art.canonical(recipe['basic']['number']) != card:
-                raise ValueError(f'판본과 카드 번호가 일치하지 않습니다: {pid}, {card}')
+                raise ValueError(f'가공과 카드 번호가 일치하지 않습니다: {pid}, {card}')
             face = None
             if reference_path:
                 with Image.open(reference_path) as ref:
@@ -214,7 +214,7 @@ def generate(manifest, bundles, output, selected):
                 face.save(buffer, 'WEBP', quality=96, method=3)
                 game_art.atomic_write(output / (pid + '.webp'), buffer.getvalue())
             count += 1
-    print(f'게임 카드 재구성 {count}판본 · 원본 참조 또는 대응 레이어 부족 {len(skipped)}판본')
+    print(f'게임 카드 재구성 가공 {count}종 · 원본 참조 또는 대응 레이어 부족 {len(skipped)}종')
     if skipped:
         print('보류:', ' '.join(skipped))
 
@@ -225,7 +225,7 @@ def main():
     parser.add_argument('--bundles', type=Path)
     parser.add_argument('--serial')
     parser.add_argument('--output', type=Path, default=DATA / 'game-card-hd')
-    parser.add_argument('--card', action='append', help='카드 번호 또는 판본 ID (여러 번 지정 가능)')
+    parser.add_argument('--card', action='append', help='카드 번호 또는 가공 ID (여러 번 지정 가능)')
     args = parser.parse_args()
     if bool(args.manifest) != bool(args.bundles) or (args.serial and args.manifest):
         parser.error('기기 또는 매니페스트와 번들 폴더를 지정하세요.')

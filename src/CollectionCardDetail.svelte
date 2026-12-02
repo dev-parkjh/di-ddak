@@ -7,32 +7,32 @@
 
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { ArrowUpRight, Check, ChevronLeft, ChevronRight, ImageOff, Pencil, Share2, X } from '@lucide/svelte';
+  import { ArrowUpRight, ChevronLeft, ChevronRight, ImageOff, Pencil, X } from '@lucide/svelte';
   import { canonicalCardId } from '../shared/card-data.mjs';
   import { cardPrintings } from '../shared/card-printings.mjs';
   import type { Art, CardEffectSection, PackDropRates, Scan } from './model';
   import { TYPE_LABELS, productDropRate, productLabel, type CollectionCard, type ScanCoverage } from './lib/collection-catalog';
-  import { closeCardDetail, skipCardDetailTransition } from './lib/card-detail-transition';
+  import { cardDetailTransitionFinished, closeCardDetail, skipCardDetailTransition } from './lib/card-detail-transition';
   import { cardDetail, cardDisplayStats } from './lib/card-details';
   import { collectionPrintingCounts, collectionPrintingQuantity, isOwnedPrintingItem } from './lib/collection-printings';
   import { cardLanguages, gameCardDisplayTexts, gameCardUi, gameRuleSections, visibleRuleText } from './lib/game-card-localization';
+  import type { GalleryCard } from './lib/collection-gallery';
   import { gameTextWidth } from './lib/game-effect-layout';
   import { printingFace } from './lib/game-faces';
   import CollectionArt from './CollectionArt.svelte';
-  import CollectionPrintingPreview from './CollectionPrintingPreview.svelte';
+  import CollectionPrintingPreview, { type PreviewPrinting } from './CollectionPrintingPreview.svelte';
   import GameEffectBadgeArt from './components/GameEffectBadgeArt.svelte';
 
-  type CardNavigation = { previous?: string; next?: string; select: (key: string) => void };
+  type CardNavigation = { previous?: GalleryCard; next?: GalleryCard; select: (key: string) => void };
 
   let { card, trigger, local, gameEffects, quantity, scan = null, coverage = 'none', onReview, navigation, initialPrintingId,
-    onPrintingChange, getShareUrl, prepareMorphTarget, dropRates, onClose }: {
+    onPrintingChange, prepareMorphTarget, dropRates, onClose }: {
     card: CollectionCard; local?: Art; gameEffects?: CardEffectSection[]; quantity?: string; scan?: Scan | null; coverage?: ScanCoverage;
     trigger?: HTMLButtonElement;
     onReview?: (id: string) => void;
     navigation?: CardNavigation;
     initialPrintingId?: string;
     onPrintingChange?: (id: string) => void;
-    getShareUrl?: () => string;
     prepareMorphTarget?: (cardId: string, printingId?: string) => Promise<HTMLButtonElement | undefined>;
     dropRates?: PackDropRates;
     onClose: () => void;
@@ -41,17 +41,19 @@
   let dialog: HTMLDialogElement;
   let closeButton: HTMLButtonElement;
   let cardContent: HTMLDivElement;
+  let preview: ReturnType<typeof CollectionPrintingPreview>;
   let detailBody = $state<HTMLDivElement>();
   let morphOrigin: HTMLElement | null | undefined;
+  const opening = cardDetailTransitionFinished();
+  let effectsReady = $state(!opening);
   let closing = $state(false);
+  let switchingCard = $state(false);
   let slidingOut = false;
+  let cardPreparation: AbortController | undefined;
   let cardSlide: Animation | undefined;
   let thumbnailFade: Animation | undefined;
   let sourceRequest = 0;
   let error = $state('');
-  let copyingLink = $state(false);
-  let shareFeedback = $state<'copied' | 'failed'>();
-  let shareTimer: ReturnType<typeof setTimeout> | undefined;
   let selectedPrinting = $state('');
   let identified = $state.raw<Record<number, string>>({});
   let identifying = $state(false);
@@ -74,7 +76,10 @@
   const localized = $derived(texts[language]);
   const ui = $derived(gameCardUi[language]);
   const gameRules = $derived(localized ? gameRuleSections(localized, language) : []);
-  const previewPrintings = $derived(printings.map(printing => ({ ...printing, gameText: printing.texts[language] })));
+  const previewPrintings = $derived(printings.map(printing => ({ ...printing, language, gameText: printing.texts[language] })));
+  const previousPrinting = $derived(adjacentPrinting(navigation?.previous, $preferredCardLanguage));
+  const nextPrinting = $derived(adjacentPrinting(navigation?.next, $preferredCardLanguage));
+  const neighborPrintings = $derived([previousPrinting, nextPrinting].filter(printing => printing !== undefined));
   const name = $derived(localized?.name || stats?.name || card.name);
   const colors = $derived(stats?.colors ?? card.colors);
   const type = $derived((language !== 'ko' && localized?.typeLabel) || (stats ? TYPE_LABELS[stats.type] : card.typeLabel));
@@ -86,19 +91,30 @@
   const printingCounts = $derived(collectionPrintingCounts(printings, ownedItems, card.quantity, identified));
   const unassigned = $derived(printingCounts.unassigned);
   const quantityLabel = $derived(card.quantity ? `${showPrintings ? '전체 보유' : '보유'} ${quantity}` : quantity);
-  const printingStatus = $derived(identifying ? '저장된 캡처에서 판본을 확인하는 중'
-    : showPrintings && unassigned ? `판본 미확인 ${format.format(unassigned)}장` : '');
+  const printingStatus = $derived(identifying ? '저장된 캡처에서 가공을 확인하는 중'
+    : showPrintings && unassigned ? `가공 미확인 ${format.format(unassigned)}장` : '');
   const effects = $derived(detail?.effects);
   const gameSections = $derived(gameEffects ?? local?.gameEffects);
   const sections = $derived(gameSections ?? effects?.sections);
   const languageLabels: Record<string, string> = { ko: '한국어', en: '영어', ja: '일본어' };
 
+  function adjacentPrinting(tile: GalleryCard | undefined, preferred: CardLanguage): PreviewPrinting | undefined {
+    if (!tile) return;
+    const printing = tile.printing ?? cardPrintings(tile.card.id, { gameLabels: true })[0];
+    if (!printing) return;
+    const texts = gameCardDisplayTexts(tile.card.id, printing.id);
+    const language = texts[preferred] ? preferred : (Object.keys(cardLanguages) as CardLanguage[]).find(option => texts[option]) ?? 'ko';
+    return { ...printing, face: printingFace(printing), language, gameText: texts[language] };
+  }
+
   onMount(() => {
     setMorphOrigin(trigger);
     dialog.toggleAttribute('data-morphed-open', document.documentElement.dataset.cardDetailTransition === 'opening');
     dialog.showModal();
+    // Keep shader compilation and texture uploads out of the opening animation.
+    const enableEffects = () => { if (dialog?.open && !closing) effectsReady = true; };
+    void opening?.then(enableEffects, enableEffects);
     return () => {
-      clearTimeout(shareTimer);
       stopCardSlide();
       setMorphOrigin(undefined);
     };
@@ -155,20 +171,6 @@
     else selectedPrinting = id;
   }
 
-  async function copyCardLink() {
-    if (!getShareUrl || closing || copyingLink) return;
-    copyingLink = true;
-    clearTimeout(shareTimer);
-    shareFeedback = undefined;
-    let feedback: 'copied' | 'failed' = 'copied';
-    try { await navigator.clipboard.writeText(getShareUrl()); }
-    catch { feedback = 'failed'; }
-    finally { copyingLink = false; }
-    if (!dialog?.isConnected || !dialog.open || closing) return;
-    shareFeedback = feedback;
-    shareTimer = setTimeout(() => shareFeedback = undefined, 3000);
-  }
-
   async function openSource(url: string) {
     const request = ++sourceRequest;
     try { await window.scanner.openDeckSource(url); }
@@ -177,15 +179,20 @@
     }
   }
 
-  function selectCard(id: string) {
+  async function selectCard(id: string) {
     if (cardContent.contains(document.activeElement)) closeButton.focus({ preventScroll: true });
+    switchingCard = true;
     selectedPrinting = '';
     error = '';
     sourceRequest++;
     navigation?.select(id);
+    await tick();
+    switchingCard = false;
   }
 
   function stopCardSlide() {
+    cardPreparation?.abort();
+    cardPreparation = undefined;
     cardSlide?.cancel();
     thumbnailFade?.cancel();
     cardSlide = undefined;
@@ -215,10 +222,19 @@
 
   async function moveCard(direction: 'previous' | 'next') {
     const neighbor = navigation?.[direction];
-    if (closing || !dialog.open || slidingOut || !neighbor) return;
+    if (closing || !dialog.open || slidingOut || cardPreparation || !neighbor) return;
+
+    const preparation = new AbortController();
+    cardPreparation = preparation;
+    const printing = direction === 'previous' ? previousPrinting : nextPrinting;
+    // Keep the current card in place until the next card's first frame or fallback is ready.
+    const prepared = await preview.waitForPrinting(printing?.id, preparation.signal);
+    if (cardPreparation === preparation) cardPreparation = undefined;
+    if (!prepared || closing || !dialog.open || navigation?.[direction]?.key !== neighbor.key) return;
+
     if (!cardContent.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
       stopCardSlide();
-      selectCard(neighbor);
+      await selectCard(neighbor.key);
       return;
     }
 
@@ -237,13 +253,12 @@
 
     const finished = await outgoing.finished.then(() => true, () => false);
     if (!finished || cardSlide !== outgoing) return;
-    if (!dialog.open || navigation?.[direction] !== neighbor) {
+    if (!dialog.open || navigation?.[direction]?.key !== neighbor.key) {
       stopCardSlide();
       return;
     }
 
-    selectCard(neighbor);
-    await tick();
+    await selectCard(neighbor.key);
     if (cardSlide !== outgoing || !dialog.open) return;
     const target = prepareMorphTarget ? await prepareMorphTarget(card.id, activePrinting?.id).catch(() => undefined) : undefined;
     if (cardSlide !== outgoing || !dialog.open) return;
@@ -297,7 +312,7 @@
       if (!element.isConnected || !element.open) return;
       element.close();
       if (prepareMorphTarget && target?.isConnected) target.focus({ preventScroll: true });
-    }, prepareMorphTarget ? activePrinting?.face : undefined);
+    });
   }
 
   function closeDetail() {
@@ -368,33 +383,25 @@
   {/if}
   <div class="card-dialog-viewport">
     <div class="card-dialog-content" bind:this={cardContent}>
-      {#key initialPrintingId ?? card.id}
-        <div class="detail-art">
-          <CollectionPrintingPreview printings={previewPrintings} selectedId={activePrinting?.id}
-            settling={closing && Boolean(prepareMorphTarget)} {name} {language} />
-        </div>
+      <div class="detail-art">
+        <CollectionPrintingPreview bind:this={preview} cardId={card.id} printings={previewPrintings} neighbors={neighborPrintings} {effectsReady}
+          selectedId={activePrinting?.id} settling={switchingCard || (closing && Boolean(prepareMorphTarget))} {name} />
+      </div>
+      {#key card.id}
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can focus this scrollable region.) -->
         <div class="detail-body" role="region" aria-label="카드 상세 정보" tabindex="0" bind:this={detailBody}>
-          {#if languages.length > 1 || getShareUrl}
-            <div class="detail-actions">
-              {#if languages.length > 1}
-                <div class="card-languages" role="group" aria-labelledby={languageHeadingId}>
-                  <p class="picker-heading" id={languageHeadingId}>언어</p>
-                  {#each languages as option (option)}
-                    <button type="button" class="language-badge" lang={option} aria-pressed={language === option}
-                      onclick={() => selectLanguage(option)}><span>{cardLanguages[option].label}</span></button>
-                  {/each}
-                </div>
-              {/if}
-              {#if getShareUrl}
-                <button type="button" class="share-card" aria-label="공유 링크 복사" title="공유 링크 복사"
-                  aria-disabled={copyingLink} onclick={copyCardLink}><span><Share2 size={14} aria-hidden="true" /></span></button>
-              {/if}
+          {#if languages.length > 1}
+            <div class="card-languages" role="group" aria-labelledby={languageHeadingId}>
+              <p class="picker-heading" id={languageHeadingId}>언어</p>
+              {#each languages as option (option)}
+                <button type="button" class="language-badge" lang={option} aria-pressed={language === option}
+                  onclick={() => selectLanguage(option)}><span>{cardLanguages[option].label}</span></button>
+              {/each}
             </div>
           {/if}
           {#if showPrintings}
-            <div class="printing-picker" role="group" aria-label={quantity === undefined ? '판본' : '판본별 보유 수량'}>
-              <p class="picker-heading">판본</p>
+            <div class="printing-picker" role="group" aria-label={quantity === undefined ? '가공' : '가공별 보유 수량'}>
+              <p class="picker-heading">가공</p>
               <ul class="printing-list">
                 {#each printings as printing (printing.id)}
                   {@const count = printingCount(printing.id)}
@@ -514,16 +521,6 @@
     </div>
   </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if getShareUrl}
-    <div class="share-status" role="status">
-      {#if shareFeedback && !closing}
-        <p class="share-toast">
-          {#if shareFeedback === 'copied'}<Check size={16} aria-hidden="true" /> 카드 주소가 복사되었습니다.
-          {:else}카드 주소를 복사하지 못했습니다.{/if}
-        </p>
-      {/if}
-    </div>
-  {/if}
 </dialog>
 
 <style>
@@ -553,37 +550,22 @@
   .detail-title h2 { font-size: clamp(21px, 4vw, 27px); line-height: 1.2; letter-spacing: -.025em; overflow-wrap: anywhere; }
   .detail-id { color: var(--muted); font-weight: 650; font-size: 13px; font-variant-numeric: tabular-nums; }
   .english-name { margin-top: 4px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-  .detail-actions { display: flex; align-items: flex-end; gap: 10px; margin-bottom: 8px; }
-  .card-languages { display: flex; flex: 1; flex-wrap: wrap; min-width: 0; column-gap: 6px; }
+  .card-languages { display: flex; flex-wrap: wrap; min-width: 0; column-gap: 6px; margin-bottom: 8px; }
   .card-languages .picker-heading { flex-basis: 100%; margin-bottom: 1px; }
-  .share-status {
-    position: absolute; z-index: 1; inset-inline: 16px; inset-block-end: 16px;
-    display: flex; justify-content: flex-end; pointer-events: none;
-  }
-  .share-toast {
-    display: flex; align-items: center; gap: 8px; margin: 0; padding: 9px 12px; border-radius: 8px;
-    background: var(--navy); color: white; font-size: 12px; font-weight: 650;
-    box-shadow: 0 4px 14px rgb(17 25 43 / 24%);
-  }
-  .share-toast > :global(svg) { flex: none; }
-  .language-badge, .share-card {
+  .language-badge {
     display: inline-grid; align-items: center; min-height: 28px; padding: 0; border: 0; border-radius: 6px;
     background: none; color: var(--muted); font-size: 11px; font-weight: 650;
   }
-  .language-badge span, .share-card span {
+  .language-badge span {
     display: inline-flex; align-items: center; min-height: 22px;
     padding-inline: 8px; border: 1px solid var(--panel-border); border-radius: 999px;
     background: light-dark(transparent, var(--control-surface));
   }
-  .share-card { flex: none; justify-items: center; min-width: 28px; margin-inline-start: auto; }
-  .share-card span { justify-content: center; width: 22px; padding: 0; }
-  .share-card[aria-disabled="true"] { cursor: wait; }
-  .language-badge:hover span, .share-card:not([aria-disabled="true"]):hover span { border-color: var(--control-hover-border); color: var(--accent); background: light-dark(transparent, var(--hover-surface)); }
+  .language-badge:hover span { border-color: var(--control-hover-border); color: var(--accent); background: light-dark(transparent, var(--hover-surface)); }
   .language-badge[aria-pressed="true"] span { border-color: var(--accent-border); background: var(--wash); color: var(--accent); }
-  .language-badge:focus-visible, .share-card:focus-visible { outline-offset: 1px; }
+  .language-badge:focus-visible { outline-offset: 1px; }
   @media (pointer: coarse) {
-    .language-badge, .share-card { min-height: 44px; }
-    .share-card { min-width: 44px; }
+    .language-badge { min-height: 44px; }
   }
   .close-card .icon-button { min-height: 36px; width: 36px; }
   .card-dialog-content {

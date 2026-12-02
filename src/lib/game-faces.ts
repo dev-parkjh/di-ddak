@@ -31,7 +31,7 @@ export function loadPrintingFace({ printingId, set }: PrintingFace): GameFace | 
   }
 
   function findFace(loaded: RecipeSet) {
-    return loaded[printingId] ?? Promise.reject(new Error(`판본 ${printingId}의 카드 배치를 찾을 수 없습니다.`));
+    return loaded[printingId] ?? Promise.reject(new Error(`가공 ${printingId}의 카드 배치를 찾을 수 없습니다.`));
   }
   return entries instanceof Promise ? entries.then(findFace) : findFace(entries);
 }
@@ -73,18 +73,19 @@ export function localizeGameFace(face: GameFace, text: GameCardText, language: C
   return { ...face, symbols, labels, rules };
 }
 
-export function preloadPrintingFace(printing: PrintingFace) {
-  let pending = pendingPreloads.get(printing.printingId);
+export function preloadPrintingFace(printing: PrintingFace, language: CardLanguage = 'ko') {
+  const key = `${printing.printingId}:${language}`;
+  let pending = pendingPreloads.get(key);
   if (!pending) {
-    pending = decodePrintingFace(printing).finally(() => pendingPreloads.delete(printing.printingId));
-    pendingPreloads.set(printing.printingId, pending);
+    pending = decodePrintingFace(printing, language).finally(() => pendingPreloads.delete(key));
+    pendingPreloads.set(key, pending);
   }
   return pending;
 }
 
-async function decodePrintingFace(printing: PrintingFace) {
+async function decodePrintingFace(printing: PrintingFace, language: CardLanguage) {
   const face = await loadPrintingFace(printing);
-  const paths = new Set([face.art, ...face.symbols.map(symbol => symbol.src)]);
+  const paths = new Set([face.art, ...face.symbols.map(symbol => localizedSymbol(symbol.src, language))]);
   if (face.portrait) paths.add(face.portrait.src);
 
   await Promise.all([...paths].map(path => {

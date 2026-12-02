@@ -1,33 +1,15 @@
 import { tick } from 'svelte';
-import { preloadPrintingFace, type PrintingFace } from './game-faces';
 
 type Direction = 'opening' | 'closing';
-
-const artworkWait = 120;
 let activeTransition: ViewTransition | undefined;
-let preparingOpen = false;
+
+export function cardDetailTransitionFinished() {
+  return activeTransition?.finished;
+}
 
 function transitionArtwork(trigger?: HTMLButtonElement) {
   if (!trigger?.isConnected || !document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   return trigger.querySelector<HTMLElement>('[data-card-detail-art]');
-}
-
-function waitForArtwork(face: PrintingFace): Promise<boolean> {
-  return new Promise(resolve => {
-    const timeout = setTimeout(() => resolve(false), artworkWait);
-    const finish = (ready: boolean) => {
-      clearTimeout(timeout);
-      resolve(ready);
-    };
-    void preloadPrintingFace(face).then(() => finish(true), () => finish(false));
-  });
-}
-
-async function finishActiveTransition() {
-  const active = activeTransition;
-  if (!active) return;
-  active.skipTransition();
-  await active.finished.catch(() => {});
 }
 
 function setSurfaceGeometry(root: HTMLElement, artwork: HTMLElement, thumbnail: DOMRect) {
@@ -92,30 +74,22 @@ function morphCardDetail(artwork: HTMLElement, direction: Direction, update: () 
   void transition.finished.then(cleanup, cleanup);
 }
 
-export async function openCardDetail(trigger: HTMLButtonElement, open: (trigger: HTMLButtonElement) => void, face?: PrintingFace) {
-  if (preparingOpen || activeTransition || !trigger.isConnected) return;
-  preparingOpen = true;
-  try {
-    const artwork = transitionArtwork(trigger);
-    const ready = !artwork || !face || await waitForArtwork(face);
-    if (!trigger.isConnected) return;
-    if (!artwork?.isConnected || !ready) return open(trigger);
-
-    morphCardDetail(artwork, 'opening', () => {
-      if (trigger.isConnected) open(trigger);
-    });
-  } finally {
-    preparingOpen = false;
-  }
+export function openCardDetail(trigger: HTMLButtonElement, open: (trigger: HTMLButtonElement) => void) {
+  if (activeTransition || !trigger.isConnected) return;
+  const artwork = transitionArtwork(trigger);
+  if (!artwork) return open(trigger);
+  morphCardDetail(artwork, 'opening', () => {
+    if (trigger.isConnected) open(trigger);
+  });
 }
 
-export async function closeCardDetail(trigger: HTMLButtonElement | undefined, close: () => void, face?: PrintingFace) {
-  if (activeTransition) await finishActiveTransition();
+export async function closeCardDetail(trigger: HTMLButtonElement | undefined, close: () => void) {
+  if (activeTransition) {
+    activeTransition.skipTransition();
+    await activeTransition.finished.catch(() => {});
+  }
   const artwork = transitionArtwork(trigger);
   if (!artwork) return close();
-  if (face && !await waitForArtwork(face)) return close();
-  if (!artwork.isConnected) return close();
-
   morphCardDetail(artwork, 'closing', close);
 }
 

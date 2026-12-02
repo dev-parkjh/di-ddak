@@ -140,10 +140,17 @@ def _read_table(container, name):
     return TableReader(data).rows()
 
 
+# Surface appearance is independent of the Korean finish name. Both gloss and
+# spectrum can be labeled Shine, while alternate illustrations can use gloss.
+FOIL_SURFACES = {1: 'gloss', 2: 'spectrum', 3: 'prism'}
+
+
 def printing_finish(row):
     # card_basic processing flags and the Korean Card Details terminology.
     parallel = {1: '패러렐', 10: '디럭스 패러렐', 11: '프리미엄 패러렐'}
-    return parallel.get(row['alter_card']) or {1: '샤인', 2: '샤인+'}.get(row['foil_card'])
+    if row['alter_card'] == 99:
+        return '샤인+'
+    return parallel.get(row['alter_card']) or ('샤인' if row['foil_card'] in (1, 2) else None)
 
 
 def read_card_display(bundle_path, known_ids):
@@ -162,6 +169,10 @@ def read_card_display(bundle_path, known_ids):
                 else 'foil' if row['foil_card'] else 'base')
         printings.setdefault(card, []).append({
             'id': str(row['id']), 'kind': kind, 'rarity': row['rare'],
+            **({'surface': FOIL_SURFACES[row['foil_card']]}
+               if row['foil_card'] in FOIL_SURFACES else {}),
+            **({'finishPack': row['source_id'].removeprefix('source_name_')}
+               if kind == 'promo' and row['source_id'].startswith('source_name_BD-') else {}),
             **({'finish': finish} if (finish := printing_finish(row)) else {}),
         })
         if kind == 'base' and (card not in bases or row['id'] < bases[card]['id']):

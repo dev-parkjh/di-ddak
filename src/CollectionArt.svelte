@@ -3,16 +3,21 @@
   import { untrack, type Snippet } from 'svelte';
   import GameCardFace from './components/GameCardFace.svelte';
   import type { CardArtwork } from './lib/card-details';
-  import { gameFaceAsset, loadPrintingFace, localizeGameFace, type PrintingFace } from './lib/game-faces';
+  import { gameFaceAsset, loadPrintingFace, localizeGameFace, preloadPrintingFace, type PrintingFace } from './lib/game-faces';
   import type { CardLanguage, GameCardText } from './lib/game-card-localization';
+  import type { CardSurface } from './lib/collection-printings';
+  import type { FoilStatus } from './lib/game-foil';
 
-  let { images, alt = '', emptyLabel = '이미지 없음', detail = false, language = 'ko', gameText, foilEnabled = true, onFoilPrepared, empty }: {
-    images: CardArtwork[]; alt?: string; emptyLabel?: string; detail?: boolean; foilEnabled?: boolean;
+  let { images, alt = '', emptyLabel = '이미지 없음', detail = false, language = 'ko', gameText, surface,
+    foilEnabled = true, foilPlaying = true, onPreviewStatus, empty }: {
+    images: CardArtwork[]; alt?: string; emptyLabel?: string; detail?: boolean; surface?: CardSurface; foilEnabled?: boolean; foilPlaying?: boolean;
     language?: CardLanguage; gameText?: GameCardText;
-    onFoilPrepared?: (prepared: boolean) => void; empty?: Snippet;
+    onPreviewStatus?: (status: FoilStatus) => void; empty?: Snippet;
   } = $props();
 
   let failed = $state<string[]>([]);
+  let decoded = $state(false);
+  let foilStatus = $state<FoilStatus>('idle');
   function key(art: CardArtwork) {
     return 'printingId' in art ? art.printingId : art.url;
   }
@@ -25,11 +30,28 @@
     return face instanceof Promise ? face.catch(() => { reject(art); }) : face;
   }
   const current = $derived(images.find(art => !failed.includes(key(art))));
-  const pending = $derived(current && 'printingId' in current ? load(current) : undefined);
+  const printing = $derived(current && 'printingId' in current ? current : undefined);
+  const pending = $derived(printing ? load(printing) : undefined);
+  const faceLanguage = $derived(gameText ? language : 'ko');
 
   $effect(() => {
-    const report = onFoilPrepared;
-    if (report && !current) untrack(() => report(true));
+    if (!onPreviewStatus || !printing) return;
+    let active = true;
+    decoded = false;
+    // The image elements handle individual failures and can fall back to other artwork.
+    void preloadPrintingFace(printing, faceLanguage).catch(() => {}).then(() => {
+      if (active) decoded = true;
+    });
+    return () => { active = false; };
+  });
+
+  $effect(() => {
+    const report = onPreviewStatus;
+    if (!report) return;
+    let status: FoilStatus = 'idle';
+    if (!printing) status = 'ready';
+    else if (decoded) status = foilStatus;
+    untrack(() => report(status));
   });
 </script>
 
@@ -40,8 +62,9 @@
       {#await pending then face}
         {#if face}
           <GameCardFace face={gameText ? localizeGameFace(face, gameText, language) : face}
-            language={gameText ? language : 'ko'} assetUrl={gameFaceAsset} title={alt} thumbnail={!detail}
-            foilPrintingId={detail ? art.printingId : undefined} {foilEnabled} {onFoilPrepared} onAssetError={() => reject(art)} />
+            {surface} language={faceLanguage} assetUrl={gameFaceAsset} title={alt} thumbnail={!detail}
+            foilPrintingId={detail ? art.printingId : undefined} {foilEnabled} {foilPlaying}
+            onFoilStatus={onPreviewStatus ? (status) => foilStatus = status : undefined} onAssetError={() => reject(art)} />
         {/if}
       {/await}
     {:else}

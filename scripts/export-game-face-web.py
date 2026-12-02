@@ -482,7 +482,7 @@ def build(manifest, bundles, stage, output, *, localizations_only=False):
             pid = entry['id']
             recipe = db.printing(pid)
             if game_art.canonical(recipe['basic']['number']) != card:
-                raise ValueError(f'카드 번호와 판본 불일치: {pid}, {card}')
+                raise ValueError(f'카드 번호와 가공 불일치: {pid}, {card}')
             with Image.open(cards.DATA / entry['image']) as image:
                 reference = image.convert('RGBA')
             face = web_face(recipe, reference, textures, fonts, files)
@@ -501,7 +501,7 @@ def build(manifest, bundles, stage, output, *, localizations_only=False):
         registered = {entry['id'] for rows in registry.values() for entry in rows}
         missing = (set(json.loads(previous.read_text())) & registered) - set(index)
         if missing:
-            raise ValueError('기존 판본의 소스가 누락되어 갱신을 중단합니다: ' + ', '.join(sorted(missing)))
+            raise ValueError('기존 가공의 소스가 누락되어 갱신을 중단합니다: ' + ', '.join(sorted(missing)))
     if not index:
         raise ValueError('재구성할 카드 소스를 찾지 못했습니다.')
     for group, faces in by_set.items():
@@ -517,7 +517,7 @@ def build(manifest, bundles, stage, output, *, localizations_only=False):
     for path in (output / 'recipes').glob('*.json'):
         if path.stem not in by_set:
             path.unlink()
-    print(f'웹 카드 소스 {len(index)}판본, 공유 텍스처 {len(files.files)}개, 카드 세트 {len(by_set)}개')
+    print(f'웹 카드 소스 가공 {len(index)}종, 공유 텍스처 {len(files.files)}개, 카드 세트 {len(by_set)}개')
 
 
 def install(stage, output, entries):

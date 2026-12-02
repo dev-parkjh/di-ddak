@@ -152,9 +152,9 @@
   const reviewItems = $derived(reviewCardId
     ? (result?.items ?? []).filter(item => canonicalCardId(item.id ?? '') === reviewCardId)
     : allEvidence ? result?.items ?? [] : pending);
-  const availablePrintings = $derived(cardPrintings(reviewId.trim().toUpperCase()));
+  const availablePrintings = $derived(cardPrintings(reviewId.trim().toUpperCase(), { gameLabels: true }));
   const printingOptions = $derived([
-    { value: '', label: '판본 미확인' },
+    { value: '', label: '가공 미확인' },
     ...availablePrintings.map(printing => ({ value: printing.id, label: [printing.label, printing.rarity].filter(Boolean).join(' · ') }))
   ]);
   const canRetry = $derived((desktop || (savedFrames && !savedDraft)) &&
@@ -905,7 +905,7 @@
             <div class="review-fields">
               <label>카드 번호<input type="text" bind:this={reviewCardInput} bind:value={reviewId} oninput={() => reviewPrinting = ''} placeholder="예시 BT4-001" disabled={reviewBusy} required /></label>
               {#if availablePrintings.length > 1}
-                <Select label="판본" labelPlacement="above" options={printingOptions} bind:value={reviewPrinting} disabled={reviewBusy} />
+                <Select label="가공" labelPlacement="above" options={printingOptions} bind:value={reviewPrinting} disabled={reviewBusy} />
               {/if}
               <div class="review-quantity">
                 <label>보유 수량<input type="number" bind:value={reviewQuantity} min="0" max="9999" disabled={reviewBusy} required /></label>
@@ -926,7 +926,7 @@
         {:else if reviewItems.length > 1}
           {#each reviewItems as item (item.index)}
             {@const active = selected?.index === item.index}
-            {@const printing = item.printingId ? cardPrintings(item.id ?? '').find(entry => entry.id === item.printingId) : undefined}
+            {@const printing = item.printingId ? cardPrintings(item.id ?? '', { gameLabels: true }).find(entry => entry.id === item.printingId) : undefined}
             <button class="review-row" class:selected={active} aria-current={active ? 'true' : undefined}
               onclick={() => selectReviewItem(item, true)} disabled={reviewBusy || active}>
               <span><b>{!reviewCardId && item.id ? item.id : `항목 ${item.index}`}</b><small>{item.excluded ? '집계 제외됨' : item.reason || (item.analyzed ? `보유 ${item.quantity ?? '—'}장` : '분석 대기')}{printing ? ' · ' + printing.label : ''}</small></span>

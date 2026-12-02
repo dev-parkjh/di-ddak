@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import electron from 'electron';
 import { createServer } from 'vite';
+import electronPackage from './electron-runtime.cjs';
+
+const { default: electron } = await import(electronPackage);
 
 const server = await createServer({ server: { host: '127.0.0.1' } });
 try {

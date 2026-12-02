@@ -115,13 +115,64 @@ test('detail uses bundled game effects and the same catalog is searchable in oth
     ['自分のメインフェイズ開始時', 'BD1-010'], ['我方的主要阶段开始时', 'BD1-010'],
     ['코스트를 지불하지 않고 등장시킨다', 'BD1-010']
   ]) {
-    const matches = filterCollection(collection, { ...emptyCollectionFilters(), query }, 'relevance', undefined, search);
+    const matches = filterCollection(collection, { ...emptyCollectionFilters(), query }, 'relevance', search);
     assert(matches.some(card => card.id === id), query);
   }
   const agumon = localization.gameCardTexts('BT1-010').ko;
   assert.deepEqual(localization.gameRuleSections(agumon, 'ko').map(section => section.label), ['카드 효과']);
   assert.equal(localization.gameCardTexts('P-012').ja.name, '八神太一（デジモンアドベンチャー Vテイマー01）');
   assert.equal(localization.gameCardTexts('BT1-106').en.name, 'Symphony No. 1 <Polyphony>');
+});
+
+test('effect facets match rule badges, work with other filters, and survive sharing', async () => {
+  const { buildCollectionSearch, emptyCollectionFilters, enrichCollection, filterCollection } =
+    await vite.ssrLoadModule('/src/lib/collection-catalog.ts');
+  const { CARD_EFFECT_GROUPS, CARD_EFFECT_OPTIONS } = await vite.ssrLoadModule('/src/lib/collection-effects.ts');
+  const { emptyCollectionView, collectionViewUrl, readCollectionView } = await vite.ssrLoadModule('/src/lib/collection-url.ts');
+  const ids = ['BD1-008', 'BD2-001', 'BD3-006', 'BT1-045', 'BT1-097', 'BT2-055', 'BT4-101', 'P-024'];
+  const catalog = enrichCollection([], 'none');
+  const cards = catalog.filter(card => ids.includes(card.id));
+  const search = buildCollectionSearch(cards, { 'BT1-045': [{ label: '진화원 효과', text: '【재기동】' }] });
+  const filters = emptyCollectionFilters();
+  for (const [effect, expected] of [
+    ['jamming', ['BD3-006']],
+    ['when-attacking', ['BD1-008']],
+    ['draw', ['BD2-001', 'BT1-097', 'P-024']],
+    ['reboot', ['BT1-045', 'BT2-055']]
+  ]) {
+    assert.deepEqual(filterCollection(cards, { ...filters, effect: [effect] }, 'id', search).map(card => card.id), expected);
+  }
+  assert.deepEqual(filterCollection(cards, { ...filters, effect: ['draw', 'reboot'], query: '보링 스톰' }, 'id', search)
+    .map(card => card.id), ['BT1-097']);
+  assert.deepEqual(filterCollection(cards, { ...filters, effect: ['reboot'] }).map(card => card.id), ['BT2-055']);
+
+  for (const [group, expected] of [
+    ['키워드', ['관통', '길동무', '드로우', '디지버스트', '리커버리', '블로커', '속공', '시큐리티 어택', '재기동', '재밍', '퇴화', '흡수진화']],
+    ['발동 타이밍', ['등장 시', '메인', '서로의 턴', '소멸 시', '시큐리티', '어택 시', '어택 종료 시', '진화 시', '자신의 턴',
+      '자신의 턴 개시 시', '자신의 턴 종료 시', '자신의 메인 페이즈 개시 시', '상대의 턴', '상대의 턴 종료 시']],
+    ['기타 효과', ['룰', '턴에 1회', '턴에 2회']]
+  ]) {
+    const labels = CARD_EFFECT_GROUPS.find(({ label }) => label === group).options.map(option => option.label);
+    for (const label of expected) assert(labels.includes(label), label);
+  }
+  const catalogSearch = buildCollectionSearch(catalog);
+  const availableEffects = new Set([...catalogSearch.values()].flatMap(entry => entry.effects));
+  for (const { value, label } of CARD_EFFECT_OPTIONS) assert(availableEffects.has(value), label);
+  assert(!availableEffects.has('덱'));
+  for (const [id, value] of [
+    ['BD1-005', '시큐리티어택'], ['BT2-039', '리커버리'], ['BT2-066', '퇴화'],
+    ['BT1-081', '어택종료시'], ['BT4-038', '속공'], ['BT4-012', '디지버스트'], ['BT2-045', '흡수진화']
+  ]) {
+    const matches = filterCollection(catalog, { ...filters, effect: [value] }, 'id', catalogSearch);
+    assert(matches.some(card => card.id === id), id);
+  }
+
+  const view = { ...emptyCollectionView(), filters: { ...filters, effect: ['jamming', 'draw', '디지버스트'] } };
+  const url = collectionViewUrl('https://example.test/?effect=reboot', view);
+  url.searchParams.append('effect', 'unknown');
+  url.searchParams.append('effect', 'draw');
+  assert.deepEqual(readCollectionView(url.searchParams), view);
+  assert.deepEqual(readCollectionView(collectionViewUrl(url.href, emptyCollectionView()).searchParams).filters.effect, []);
 });
 
 test('Vikemon offers Japanese and Simplified Chinese while suppressing Japanese text mislabeled as Traditional Chinese', async () => {
@@ -164,6 +215,29 @@ test('detail foil follows the selected printing and its original art and frame m
   assert.doesNotMatch(thumbnail, /<canvas\b|<foreignObject\b/);
 });
 
+test('full-face reflection uses the selected finish in thumbnails and preserves pack-specific rates', async () => {
+  const { cardPrintings } = await vite.ssrLoadModule('/shared/card-printings.mjs');
+  const { productDropRate } = await vite.ssrLoadModule('/src/lib/collection-catalog.ts');
+  const samples = [
+    ['BD1-002', '151002', '일반판', undefined],
+    ['BT4-002', '11800201', '샤인', 'gloss'], ['BT4-114', '11811401', '샤인', 'spectrum'],
+    ['BT4-084', '11808402', '샤인+', 'gloss'], ['BT4-017', '184017', '패러렐', 'prism'],
+    ['BT4-088', '184088', '디럭스 패러렐', 'prism'], ['BD1-002', '180102', '프리미엄 패러렐', 'prism']
+  ];
+  for (const [number, id, label, surface] of samples) {
+    const entry = cardPrintings(number, { gameLabels: true }).find(p => p.id === id);
+    assert.deepEqual([entry.label, entry.surface], [label, surface]);
+    const face = await faces.loadPrintingFace(faces.printingFace(entry));
+    const html = render(component, { props: { face, assetUrl: faces.gameFaceAsset, surface, thumbnail: true } }).body;
+    assert.equal(html.includes('<mask '), Boolean(surface));
+    assert.doesNotMatch(html, /<canvas\b|<foreignObject\b/);
+  }
+  const [base, shine, plus] = cardPrintings('BT4-084');
+  for (const [printing, percent] of [[base, 90], [shine, 7], [plus, 3]]) {
+    assert.equal(productDropRate('BT4-084', 'BD-04', printing), 1.1625 * percent / 100);
+  }
+});
+
 test('detail places languages and printings in the keyboard-accessible details pane', async () => {
   const { default: detail } = await vite.ssrLoadModule('/src/CollectionCardDetail.svelte');
   const { printingLayers } = await vite.ssrLoadModule('/src/lib/game-foil.ts');
@@ -181,7 +255,7 @@ test('detail places languages and printings in the keyboard-accessible details p
   assert.match(html, /<li class="badge[^"]*"[^>]*>R<\/li>/);
   const { cardPrintings } = await vite.ssrLoadModule('/shared/card-printings.mjs');
   for (const [number, id, label] of [
-    ['BT1-114', '11511401', '샤인+'], ['BT1-114', '181114', '패러렐'],
+    ['BT4-084', '11808402', '샤인+'], ['BT1-114', '11511401', '샤인'], ['BT1-114', '181114', '패러렐'],
     ['BT1-084', '181084', '디럭스 패러렐'], ['BD1-002', '15100201', '샤인']
   ]) assert.equal(cardPrintings(number, { gameLabels: true }).find(p => p.id === id).label, label);
   for (const id of ['180102', '180106', '180202', '180207', '180303', '180307', '180403', '180406']) {
