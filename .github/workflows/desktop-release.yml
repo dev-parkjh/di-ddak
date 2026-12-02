@@ -40,7 +40,10 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: npm run desktop:package
+        run: |
+          # electron-builder treats an empty certificate link as a filesystem path.
+          if [[ -z "$CSC_LINK" ]]; then unset CSC_LINK; fi
+          npm run desktop:package
       - if: runner.os != 'macOS'
         run: npm run desktop:package
       - run: node scripts/check-desktop.mjs

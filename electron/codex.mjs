@@ -101,7 +101,7 @@ export class CodexConnection {
       });
       child.once('error', () => { if (this.child === child) this.stopServer(); });
       child.once('close', () => { if (this.child === child) this.stopServer(); });
-      await this.raw('initialize', { clientInfo: { name: 'di_ddak', title: '디딱', version: '0.1.0' } });
+      await this.raw('initialize', { clientInfo: { name: 'di_ddak', title: '디딱', version: require('../package.json').version } });
       child.stdin.write('{"method":"initialized"}\n');
     })().catch((error) => {
       this.stopServer();
