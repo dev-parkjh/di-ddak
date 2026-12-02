@@ -28,6 +28,8 @@ module.exports = {
     forceCodeSigning: signMac,
     artifactName: 'di-ddak-macos-${arch}.${ext}'
   },
+  // A solid background avoids Finder alias serialization failures on Intel macOS runners.
+  dmg: { backgroundColor: '#ffffff' },
   win: { target: 'nsis', artifactName: 'di-ddak-windows-${arch}.${ext}' },
   linux: {
     target: 'AppImage',

@@ -1,7 +1,7 @@
 {
   "name": "di-ddak",
   "productName": "디딱",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Digimon Alysion collection scanner",
   "type": "module",
