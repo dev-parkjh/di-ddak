@@ -24,11 +24,11 @@
   } from './lib/collection-catalog';
 
   let { collection, scan, coverage = 'complete', dropRates, onReview, layoutWidth, view = $bindable(), ready, scope, scopeCounts, scopeDocked,
-    scrollViewport, onScopeChange, onDockChange, emptyHint = '카드풀을 불러오면 보유 카드가 표시됩니다.' }: {
+    scrollViewport, onScopeChange, onDockChange, catalogOnly = false, emptyHint = '카드풀을 불러오면 보유 카드가 표시됩니다.' }: {
     collection: CollectionCard[]; scan?: Scan | null; coverage?: ScanCoverage; dropRates?: PackDropRates; onReview?: (id: string) => void;
     layoutWidth: number; view: CollectionView; ready: boolean; scope: Scope; scopeCounts: Record<Scope, number>;
     scopeDocked: boolean; scrollViewport?: HTMLDivElement;
-    onScopeChange: (scope: Scope) => void; onDockChange: (docked: boolean) => void; emptyHint?: string;
+    onScopeChange: (scope: Scope) => void; onDockChange: (docked: boolean) => void; catalogOnly?: boolean; emptyHint?: string;
   } = $props();
 
   const number = new Intl.NumberFormat('ko-KR');
@@ -47,6 +47,7 @@
     { value: 'quantity-desc', label: '보유 수량 많은순' }, { value: 'quantity-asc', label: '보유 수량 적은순' },
     { value: 'level', label: '레벨순' }
   ];
+  const visibleSortOptions = $derived(catalogOnly ? sortOptions.filter(({ value }) => !value.startsWith('quantity-')) : sortOptions);
 
   const filters = $derived(view.filters);
   const showPrintings = $derived(view.showPrintings);
@@ -78,7 +79,7 @@
     { field: 'level', label: '레벨', options: facets.levels.map(level => ({ value: String(level), label: 'Lv.' + level })) },
     { field: 'rarity', label: '레어리티', options: facets.rarities.map(value => ({ value, label: value })) },
     { field: 'pack', label: '획득 상품', options: packOptions.slice(0, packPreviewCount), extraOptions: packOptions.slice(packPreviewCount) },
-    { field: 'quantity', label: '보유 수량', options: quantityOptions, disabled: !quantityAvailable }
+    { field: 'quantity', label: '보유 수량', options: catalogOnly ? [] : quantityOptions, disabled: !quantityAvailable }
   ]);
   const cardRelations = $derived(buildCardRelations(collection));
   const search = $derived(buildCollectionSearch(collection, localEffects));
@@ -132,6 +133,7 @@
 
   $effect.pre(() => {
     if (ready && !quantityAvailable && filters.quantity.length) filters.quantity = [];
+    if (catalogOnly && view.sort.startsWith('quantity-')) view.sort = 'relevance';
   });
 
   $effect(() => {
@@ -184,7 +186,7 @@
     const scrollTopEdge = scrollViewport.getBoundingClientRect().top;
     const toolbar = controls.getBoundingClientRect();
     const docked = stickyStart.getBoundingClientRect().top <= scrollTopEdge + .5 && toolbar.top >= scrollTopEdge - .5;
-    onDockChange(docked);
+    if (!catalogOnly) onDockChange(docked);
     if (!gallery) return;
 
     const list = gallery.getBoundingClientRect();
@@ -349,13 +351,15 @@
 {/snippet}
 
 <div class="collection-explorer" bind:this={explorer} bind:clientWidth={galleryWidth}>
-  <div class="collection-tools" class:docked={scopeDocked} inert={scopeDocked}>
-    <CollectionScope {scope} counts={scopeCounts} hasHoldings={coverage !== 'none'} onChange={onScopeChange} />
-  </div>
-  {#if coverage === 'none'}
-    <p class="scope-note">{emptyHint} 보유 기록이 없는 카드는 0으로 표시됩니다.</p>
-  {:else if coverage === 'partial' && scope !== 'owned'}
-    <p class="scope-note">현재 카드풀에 보유 기록이 없는 카드는 0으로 표시됩니다. 전체 목록 스캔과 검토를 마치면 실제 미보유 여부를 확인할 수 있습니다.</p>
+  {#if !catalogOnly}
+    <div class="collection-tools" class:docked={scopeDocked} inert={scopeDocked}>
+      <CollectionScope {scope} counts={scopeCounts} hasHoldings={coverage !== 'none'} onChange={onScopeChange} />
+    </div>
+    {#if coverage === 'none'}
+      <p class="scope-note">{emptyHint} 보유 기록이 없는 카드는 0으로 표시됩니다.</p>
+    {:else if coverage === 'partial' && scope !== 'owned'}
+      <p class="scope-note">현재 카드풀에 보유 기록이 없는 카드는 0으로 표시됩니다. 전체 목록 스캔과 검토를 마치면 실제 미보유 여부를 확인할 수 있습니다.</p>
+    {/if}
   {/if}
   <div class="sticky-start" bind:this={stickyStart} aria-hidden="true"></div>
   <div class="explorer-controls" bind:this={controls}>
@@ -451,7 +455,7 @@
         title={hasSearchQuery ? '검색한 카드의 진화 계열, 그룹, 효과 연계 카드를 함께 표시합니다.' : '카드를 검색하면 관련 카드를 볼 수 있습니다.'}
         onclick={() => view.showRelated = !view.showRelated}>관련 카드 보기</button>
       <div class="card-sort">
-        <Select label="카드 정렬" options={sortOptions} bind:value={view.sort} />
+        <Select label="카드 정렬" options={visibleSortOptions} bind:value={view.sort} />
       </div>
     </div>
   </div>
@@ -474,19 +478,23 @@
           {@const unassignedLabel = unassigned ? `판본 미확인 ${number.format(unassigned)}장` : ''}
           <li data-card-key={key} aria-setsize={galleryOrder.length} aria-posinset={index + 1}
             style:grid-row={Math.floor(index / galleryColumns) + 1} style:grid-column={index % galleryColumns + 1}>
-            <button class="card-tile" class:unowned={!quantity} aria-haspopup="dialog"
+            <button class="card-tile" class:unowned={!catalogOnly && !quantity} aria-haspopup="dialog"
               onclick={(event) => openGalleryCard(event.currentTarget, tile)}
               onfocus={() => focusedKey = key} onblur={() => { if (focusedKey === key) focusedKey = ''; }}
               onkeydown={(event) => moveCardFocus(event, index)}
-              aria-label={[card.name, card.id, printing?.label, unknown ? '보유 수량 미확인' : collectionQuantityLabel(quantity, coverage), unassignedLabel, relation, '상세 보기'].filter(Boolean).join(', ')}>
+              aria-label={[card.name, card.id, printing?.label,
+                catalogOnly ? '' : unknown ? '보유 수량 미확인' : collectionQuantityLabel(quantity, coverage),
+                unassignedLabel, relation, '상세 보기'].filter(Boolean).join(', ')}>
               <span class="card-face"><CollectionArt {images} /></span>
               <span class="card-caption" class:with-printing={Boolean(printing)}>
                 <span class="card-name" title={card.name}>{card.name}</span>
                 {#if printing}<span class="printing-name" title={printing.label}>{printing.label}</span>{/if}
                 <span class="card-meta">{card.id}{#if rarity}<span class="meta-rule"></span>{rarity}{/if}</span>
-                <span class="card-quantity" class:unknown title={unassignedLabel || undefined}>
-                  {unknown ? '미확인' : number.format(quantity ?? 0)}
-                </span>
+                {#if !catalogOnly}
+                  <span class="card-quantity" class:unknown title={unassignedLabel || undefined}>
+                    {unknown ? '미확인' : number.format(quantity ?? 0)}
+                  </span>
+                {/if}
               </span>
               {#if relation}<span class="relation-badge">{relation}</span>{/if}
             </button>
@@ -509,16 +517,22 @@
   {:else}
     <div class="empty">
       <span class="empty-icon"><Layers2 size={27} strokeWidth={1.5} /></span>
-      {#if scope === 'missing'}<strong>도감의 모든 카드를 보유하고 있습니다</strong>
-      {:else}<strong>집계된 카드가 없습니다</strong><p>{emptyHint}</p>{/if}
-      <button class="button outline" onclick={() => onScopeChange('all')}>전체 보기</button>
+      {#if catalogOnly}
+        <strong>표시할 카드가 없습니다</strong>
+      {:else if scope === 'missing'}
+        <strong>도감의 모든 카드를 보유하고 있습니다</strong>
+      {:else}
+        <strong>집계된 카드가 없습니다</strong>
+        <p>{emptyHint}</p>
+      {/if}
+      {#if !catalogOnly}<button class="button outline" onclick={() => onScopeChange('all')}>전체 보기</button>{/if}
     </div>
   {/if}
 </div>
 
 {#if selected}
   <CollectionCardDetail card={selected} trigger={opened?.trigger}
-    local={localImages[selected.id]} gameEffects={localEffects[selected.id]} quantity={quantityLabel(selected)} {scan} {coverage} {onReview}
+    local={localImages[selected.id]} gameEffects={localEffects[selected.id]} quantity={catalogOnly ? undefined : quantityLabel(selected)} {scan} {coverage} {onReview}
     initialPrintingId={view.printingId} onPrintingChange={(id) => view.printingId = id}
     getShareUrl={() => collectionViewUrl(window.location.href, view).href}
     navigation={{ previous: previousCard, next: nextCard, select: selectAdjacentCard }}

@@ -12,8 +12,8 @@
   import { localCardArt } from './lib/personal-art';
   import type { Art, CodexAdviceStage, CodexChoice, CodexStatus, Color, DeckCard, DeckPlan, DeckView, PackDropRates, Scan } from './model';
 
-  let { scan, coverage, codex, dropRates, scrollViewport, dockedResults = $bindable(), onScan, onConnect, onReview }: {
-    scan: Scan | null; coverage: ScanCoverage; codex: CodexStatus; onScan?: () => void; onConnect: () => void;
+  let { scan, coverage, codex, dropRates, scrollViewport, dockedResults = $bindable(), catalogOnly = false, onScan, onConnect, onReview }: {
+    scan: Scan | null; coverage: ScanCoverage; codex: CodexStatus; catalogOnly?: boolean; onScan?: () => void; onConnect: () => void;
     dropRates?: PackDropRates; scrollViewport?: HTMLDivElement; dockedResults?: Snippet<[boolean]>; onReview?: (id: string) => void;
   } = $props();
 
@@ -57,7 +57,7 @@
   const ordered = $derived.by(() => {
     // The planner returns decks in order of completion using owned cards and substitutes.
     const decks = view?.decks ?? [];
-    return sort === 'tier' ? [...decks].sort((a, b) =>
+    return catalogOnly || sort === 'tier' ? [...decks].sort((a, b) =>
       (a.tier ?? Number.MAX_SAFE_INTEGER) - (b.tier ?? Number.MAX_SAFE_INTEGER)) : decks;
   });
   const advice = $derived(view?.codexAnalysis?.recommendations ?? []);
@@ -66,12 +66,13 @@
   const selected = $derived(shownDecks.find((deck) => deck.id === selectedId) ?? shownDecks[0]);
   const note = $derived(selected && adviceNotes.get(selected.id));
   const cardDetail = $derived(activeCard && enrichDeckCard(activeCard.card, scan?.cards ?? [], coverage));
+  const visibleTab = $derived(catalogOnly ? 'all' : tab);
   const lines = $derived(selected?.lines
-    .filter((line) => tab === 'all' || line.missing)
-    .sort((a, b) => tab === 'missing'
+    .filter((line) => visibleTab === 'all' || line.missing)
+    .sort((a, b) => visibleTab === 'missing'
       ? Number(b.core) - Number(a.core) || b.missing - a.missing : Number(b.egg) - Number(a.egg)) ?? []);
 
-  const requestedDetail = $derived(selected && { selected, tab, lines, note });
+  const requestedDetail = $derived(selected && { selected, tab: visibleTab, lines, note });
   type Detail = NonNullable<typeof requestedDetail>;
   let displayed = $state.raw<Detail>();
   let measuring = $state.raw<Detail>();
@@ -155,7 +156,7 @@
 
   $effect(() => {
     const ids = view?.decks.flatMap(deck => deck.hero ? [deck.hero.id] : []) ?? [];
-    if (tab !== 'sources') {
+    if (visibleTab !== 'sources') {
       for (const line of lines) {
         ids.push(line.card.id);
         ids.push(...line.substitutes.map(sub => sub.card.id));
@@ -356,7 +357,7 @@
   {/if}
 {/snippet}
 
-{#snippet detailContents({ selected, tab: visibleTab, lines, note }: Detail, preview = false)}
+{#snippet detailContents({ selected, tab: detailTab, lines, note }: Detail, preview = false)}
   <div class="deck-detail-header" bind:offsetHeight={null, height => { if (!preview && height != null) detailHeaderHeight = height; }}>
     <div class="deck-overview">
       {@render cardPreview(selected.hero)}
@@ -366,7 +367,11 @@
           {@render rankBadges(selected)}
           {#if selected.style}<small>{selected.style}</small>{/if}
         </div>
-        <p>메인 {50 - selected.mainMissing}/50장 · 디지타마 {selected.eggs - selected.missingEggs}/{selected.eggs}장</p>
+        {#if catalogOnly}
+          <p>메인 {lines.reduce((count, line) => count + (line.egg ? 0 : line.need), 0)}장 · 디지타마 {selected.eggs}장</p>
+        {:else}
+          <p>메인 {50 - selected.mainMissing}/50장 · 디지타마 {selected.eggs - selected.missingEggs}/{selected.eggs}장</p>
+        {/if}
         <div class="deck-references">
           <button class="text-button" onclick={() => open(selected.url)}>
             {selected.masterUrl === selected.url ? '마스터 도달 기록' : '덱 출처'} <ArrowUpRight size={13} />
@@ -377,26 +382,30 @@
           {#if selected.guide}<button class="text-button" onclick={() => open(selected.guide!)}>원본 가이드 <ArrowUpRight size={13} /></button>{/if}
         </div>
       </div>
-      <div class="deck-cost">
-        <span>원본 합성 예상 CP</span>
-        <strong>{format.format(selected.cost.cp)} CP</strong>
-        {#if selected.cost.unknown}<small>{selected.cost.unknown}장 비용 미확인</small>{/if}
-        <span class="adapted-cost">대체 반영 시 <b>{format.format(selected.adaptedCost.cp)} CP</b></span>
-        {#if selected.adaptedCost.unknown}<small>{selected.adaptedCost.unknown}장 비용 미확인</small>{/if}
-      </div>
+      {#if !catalogOnly}
+        <div class="deck-cost">
+          <span>원본 합성 예상 CP</span>
+          <strong>{format.format(selected.cost.cp)} CP</strong>
+          {#if selected.cost.unknown}<small>{selected.cost.unknown}장 비용 미확인</small>{/if}
+          <span class="adapted-cost">대체 반영 시 <b>{format.format(selected.adaptedCost.cp)} CP</b></span>
+          {#if selected.adaptedCost.unknown}<small>{selected.adaptedCost.unknown}장 비용 미확인</small>{/if}
+        </div>
+      {/if}
     </div>
 
     {#if note}<div class="deck-advice"><CodexIcon label="Codex 분석" /><p>{note}</p></div>{/if}
-    <div class="result-tabs deck-tabs" aria-label="덱 상세 보기">
-      <button class:current={visibleTab === 'missing'} aria-pressed={visibleTab === 'missing'} onclick={() => tab = 'missing'}>
-        부족 카드 <span>{selected.mainMissing + selected.missingEggs}장</span>
-      </button>
-      <button class:current={visibleTab === 'all'} aria-pressed={visibleTab === 'all'} onclick={() => tab = 'all'}>전체 덱</button>
-      <button class:current={visibleTab === 'sources'} aria-pressed={visibleTab === 'sources'} onclick={() => tab = 'sources'}>획득처</button>
-    </div>
+    {#if !catalogOnly}
+      <div class="result-tabs deck-tabs" aria-label="덱 상세 보기">
+        <button class:current={detailTab === 'missing'} aria-pressed={detailTab === 'missing'} onclick={() => tab = 'missing'}>
+          부족 카드 <span>{selected.mainMissing + selected.missingEggs}장</span>
+        </button>
+        <button class:current={detailTab === 'all'} aria-pressed={detailTab === 'all'} onclick={() => tab = 'all'}>전체 덱</button>
+        <button class:current={detailTab === 'sources'} aria-pressed={detailTab === 'sources'} onclick={() => tab = 'sources'}>획득처</button>
+      </div>
+    {/if}
   </div>
 
-  {#if visibleTab === 'sources'}
+  {#if detailTab === 'sources'}
     <div class="deck-sources">
       {#each selected.sources as source (source.id)}
         <div class="acquisition">
@@ -428,7 +437,7 @@
                 <small>{line.card.id}{line.egg ? ' · 디지타마' : line.card.level ? ` · Lv.${line.card.level}` : ''}{line.card.rarity ? ` · ${line.card.rarity}` : ''}</small>
               </span>
             </button>
-            {#if line.missing || line.substitutes.length}
+            {#if !catalogOnly && (line.missing || line.substitutes.length)}
               <div class="deck-line-extra">
                 {#if line.missing}
                   <div class="line-sources">
@@ -459,8 +468,12 @@
             {/if}
           </div>
           <div class="deck-line-count">
-            <b class:is-missing={line.missing > 0}>{line.missing ? `${line.missing}장 부족` : `${line.owned}/${line.need}장`}</b>
-            {#if line.missing}<small>보유 {line.owned}/{line.need}장</small><small>{line.card.unitCP === null ? 'CP 미확인' : `${format.format(line.card.unitCP * line.missing)} CP`}</small>{/if}
+            {#if catalogOnly}
+              <b>{line.need}장</b>
+            {:else}
+              <b class:is-missing={line.missing > 0}>{line.missing ? `${line.missing}장 부족` : `${line.owned}/${line.need}장`}</b>
+              {#if line.missing}<small>보유 {line.owned}/{line.need}장</small><small>{line.card.unitCP === null ? 'CP 미확인' : `${format.format(line.card.unitCP * line.missing)} CP`}</small>{/if}
+            {/if}
           </div>
         </div>
       {:else}
@@ -470,8 +483,11 @@
   {/if}
   {#if view}
     <div class="deck-footnote">
-      <button class="text-button" onclick={() => open(view!.sources.crafting)}>일반판 예상 CP 기준 <ArrowUpRight size={12} /></button>
-      <span>·</span><button class="text-button" onclick={() => open(view!.sources.cards)}>카드 자료 <ArrowUpRight size={12} /></button>
+      {#if !catalogOnly}
+        <button class="text-button" onclick={() => open(view!.sources.crafting)}>일반판 예상 CP 기준 <ArrowUpRight size={12} /></button>
+        <span>·</span>
+      {/if}
+      <button class="text-button" onclick={() => open(view!.sources.cards)}>카드 자료 <ArrowUpRight size={12} /></button>
     </div>
   {/if}
 {/snippet}
@@ -493,7 +509,7 @@
           </button>
         {/each}
       </div>
-      {#if view || canManageDecks}
+      {#if !catalogOnly && (view || canManageDecks)}
         <div class="deck-tools">
           {#if view}
             <Select class="deck-sort" label="덱 정렬" options={sortOptions} bind:value={sort} />
@@ -522,7 +538,7 @@
     {/if}
   </section>
 
-  {#if !view?.scanId}
+  {#if !catalogOnly && !view?.scanId}
     <section class="panel deck-empty">
       <span class="empty-icon"><Layers2 size={23} aria-hidden="true" /></span>
       <h2>{loading ? '덱 자료를 불러오는 중' : '보유 카드 스캔이 필요합니다'}</h2>
@@ -531,7 +547,7 @@
   {:else if !selected || loading}
     <section class="panel deck-empty">
       <span class="empty-icon"><Layers2 size={23} aria-hidden="true" /></span>
-      <h2>{loading ? '덱을 비교하는 중' : '이 색상의 덱 자료가 없습니다'}</h2>
+      <h2>{loading ? (catalogOnly ? '덱 자료를 불러오는 중' : '덱을 비교하는 중') : '이 색상의 덱 자료가 없습니다'}</h2>
     </section>
   {:else}
     <div class="deck-layout" bind:this={deckLayout} style:--deck-list-height={listHeight === undefined ? undefined : `${listHeight}px`}>
@@ -558,7 +574,7 @@
                   <strong>{deck.name}</strong>
                   <span class="deck-meta">
                     {@render rankBadges(deck)}
-                    <small>메인 {50 - deck.mainMissing}/50장</small>
+                    {#if !catalogOnly}<small>메인 {50 - deck.mainMissing}/50장</small>{/if}
                   </span>
                 </span>
                 {#if adviceNotes.has(deck.id)}<CodexIcon size={16} label="Codex 추천" />{/if}
@@ -592,6 +608,7 @@
 {#if cardDetail}
   {@const local = artwork[cardDetail.id]}
   <CollectionCardDetail card={cardDetail} trigger={activeCard?.trigger}
-    {local} {scan} {coverage} {dropRates} {onReview} quantity={collectionQuantityLabel(cardDetail.quantity, coverage)}
+    {local} {scan} {coverage} {dropRates} {onReview}
+    quantity={catalogOnly ? undefined : collectionQuantityLabel(cardDetail.quantity, coverage)}
     onClose={() => activeCard = undefined} />
 {/if}

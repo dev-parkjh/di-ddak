@@ -1,3 +1,5 @@
+import { isMobileBrowser, type BrowserIdentity } from './browser-device';
+
 type System = 'macOS' | 'Windows' | 'Linux';
 type Architecture = 'arm64' | 'x64';
 export type Computer = { system: System | null; arch: Architecture | null };
@@ -12,19 +14,16 @@ const packages: Package[] = [
   { system: 'Linux', arch: 'arm64', chip: 'ARM64', format: 'AppImage', name: 'di-ddak-linux-arm64.AppImage' }
 ];
 
-type ClientHints = {
-  platform?: string;
-  mobile?: boolean;
-  getHighEntropyValues?(keys: string[]): Promise<{ architecture?: string; bitness?: string }>;
+type BrowserInfo = BrowserIdentity & {
+  userAgentData?: {
+    getHighEntropyValues?(keys: string[]): Promise<{ architecture?: string; bitness?: string }>;
+  };
 };
-type BrowserInfo = { userAgent: string; platform: string; maxTouchPoints?: number; userAgentData?: ClientHints };
 
 export async function detectComputer(browser: BrowserInfo): Promise<Computer> {
   const hints = browser.userAgentData;
   const platform = hints?.platform || browser.platform;
-  const ua = browser.userAgent;
-  if (hints?.mobile || /android|iphone|ipad|ipod|cros/i.test(ua) ||
-      (/mac/i.test(platform) && (browser.maxTouchPoints ?? 0) > 1)) return { system: null, arch: null };
+  if (isMobileBrowser(browser) || /cros/i.test(browser.userAgent)) return { system: null, arch: null };
   const system = /mac/i.test(platform) ? 'macOS' : /win/i.test(platform) ? 'Windows' : /linux/i.test(platform) ? 'Linux' : null;
   if (!system || !hints?.getHighEntropyValues) return { system, arch: null };
   // Legacy UA strings report Intel even on some ARM computers.

@@ -20,6 +20,8 @@
   import { readTheme, setTheme } from './lib/theme';
   import type { Catalog, CodexStatus, Device, Evidence, Item, Progress, Scan } from './model';
 
+  let { catalogOnly }: { catalogOnly: boolean } = $props();
+
   const api = window.scanner;
   const number = new Intl.NumberFormat('ko-KR');
   const date = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'short', timeStyle: 'short' });
@@ -102,11 +104,17 @@
   const ready = $derived(device?.status === 'device');
   const reviewBusy = $derived(busy || savingReview || readingCatalog || resettingScan);
   const hasScanData = $derived(Boolean(result || savedDraft));
+  const collectionTitle = $derived(catalogOnly ? '전체 카드' : '카드풀');
+  const decksTitle = $derived(catalogOnly ? '티어 덱 추천' : '덱 추천');
+  const pageTitle = $derived(page === 'collection' ? collectionTitle : decksTitle);
   const cards = $derived(result?.cards ?? []);
   const total = $derived(cards.reduce((sum, card) => sum + card.quantity, 0));
   const pending = $derived((result?.items ?? []).filter((item) =>
     !item.excluded && (Boolean(item.reason) || !item.analyzed)));
   const hasPending = $derived(pending.length > 0);
+  const collectionScanHint = $derived(hasPending ? '검토 대기에서 카드 번호와 수량을 확인하세요.'
+    : canUseDevice ? '휴대폰의 카드 목록을 스캔하면 보유 카드가 표시됩니다.'
+    : 'PC의 Chrome이나 Edge에서 휴대폰을 연결해 카드 목록을 스캔하세요.');
   const coverage: ScanCoverage = $derived(!result ? 'none'
     : result.mode === 'device' && result.captureComplete && !hasPending && !result.warning ? 'complete' : 'partial');
   const collection = $derived(enrichCollection(cards, coverage));
@@ -527,29 +535,31 @@
   }
 }} />
 
-<div class="workspace-shell" class:collection-panel-open={!sidebarCollapsed} class:deck-page={page === 'decks'}
+<div class="workspace-shell" class:collection-panel-open={!catalogOnly && !sidebarCollapsed} class:deck-page={page === 'decks'}
   style:--workspace-header-height={`${headerHeight}px`}>
 <header class="topbar" class:mac-titlebar={api.platform === 'darwin'} class:overlay-titlebar={desktop && api.platform !== 'darwin'}
   bind:offsetHeight={headerHeight}>
   <div class="topbar-inner">
     <div class="topbar-start">
-      <button type="button" class="icon-button sidebar-toggle" aria-label={sidebarToggleLabel} title={sidebarToggleLabel}
-        aria-expanded={!sidebarCollapsed} aria-controls="scan-summary scan-sidebar"
-        onclick={() => setSidebarCollapsed(!sidebarCollapsed)}>
-        <PanelLeft size={18} aria-hidden="true" />
-      </button>
+      {#if !catalogOnly}
+        <button type="button" class="icon-button sidebar-toggle" aria-label={sidebarToggleLabel} title={sidebarToggleLabel}
+          aria-expanded={!sidebarCollapsed} aria-controls="scan-summary scan-sidebar"
+          onclick={() => setSidebarCollapsed(!sidebarCollapsed)}>
+          <PanelLeft size={18} aria-hidden="true" />
+        </button>
+      {/if}
       <div class="brand"><span class="brand-icon"><Layers2 size={17} strokeWidth={2.2} /></span><span class="brand-name">디딱</span></div>
     </div>
     <nav class="workspace-links" aria-label="작업 공간">
       <button type="button" class="workspace-link" aria-current={page === 'collection' ? 'page' : undefined} onclick={() => changePage('collection')}>
         <GalleryHorizontalEnd size={15} aria-hidden="true" />
-        카드풀
+        {collectionTitle}
       </button>
       <button type="button" class="workspace-link" aria-current={page === 'decks' ? 'page' : undefined} onclick={() => changePage('decks')}>
         <ListChecks size={15} aria-hidden="true" />
-        덱 추천
+        {decksTitle}
       </button>
-      {#if page === 'collection'}
+      {#if page === 'collection' && !catalogOnly}
         <div class="header-dock" class:docked={scopeDocked} inert={!scopeDocked}>
           <span class="header-scope-divider" aria-hidden="true">|</span>
           <CollectionScope {scope} counts={scopeCounts} hasHoldings={coverage !== 'none'} onChange={changeScope} header />
@@ -568,19 +578,21 @@
         {#if darkMode}<Sun size={17} aria-hidden="true" />
         {:else}<Moon size={17} aria-hidden="true" />{/if}
       </button>
-      <div class="workspace-width-control" class:tooltip-dismissed={widthTooltipDismissed}>
-        <button type="button" class="workspace-width-toggle" aria-label="본문 전체 너비"
-          aria-pressed={workspaceExpanded} aria-controls="workspace-content" aria-describedby="workspace-width-tooltip"
-          onpointerenter={() => widthTooltipDismissed = false} onfocus={() => widthTooltipDismissed = false}
-          onclick={() => workspaceExpanded = !workspaceExpanded}>
-          {#if workspaceExpanded}<Minimize2 size={17} aria-hidden="true" />
-          {:else}<Maximize2 size={17} aria-hidden="true" />{/if}
-        </button>
-        <div class="workspace-width-tooltip" id="workspace-width-tooltip" role="tooltip">
-          <span>{workspaceWidthHint}</span>
+      {#if !catalogOnly}
+        <div class="workspace-width-control" class:tooltip-dismissed={widthTooltipDismissed}>
+          <button type="button" class="workspace-width-toggle" aria-label="본문 전체 너비"
+            aria-pressed={workspaceExpanded} aria-controls="workspace-content" aria-describedby="workspace-width-tooltip"
+            onpointerenter={() => widthTooltipDismissed = false} onfocus={() => widthTooltipDismissed = false}
+            onclick={() => workspaceExpanded = !workspaceExpanded}>
+            {#if workspaceExpanded}<Minimize2 size={17} aria-hidden="true" />
+            {:else}<Maximize2 size={17} aria-hidden="true" />{/if}
+          </button>
+          <div class="workspace-width-tooltip" id="workspace-width-tooltip" role="tooltip">
+            <span>{workspaceWidthHint}</span>
+          </div>
         </div>
-      </div>
-      {#if api.platform === 'web'}<DesktopDownload />{/if}
+        {#if api.platform === 'web'}<DesktopDownload />{/if}
+      {/if}
       {#if desktop}
       <div class="account-control">
         <button class="account-button" aria-expanded={accountOpen} aria-controls="codex-account"
@@ -617,11 +629,12 @@
 </header>
 
 <div class="workspace-scroll workspace-compact-scroll" bind:this={compactScrollViewport}>
-<main class="workspace-body" aria-label={page === 'collection' ? '카드풀' : '덱 추천'}>
+<main class="workspace-body" aria-label={pageTitle}>
   <div class="layout" class:workspace-expanded={workspaceExpanded}>
     {#if page === 'collection'}
       <div class="gallery-width-reference" aria-hidden="true" bind:clientWidth={galleryLayoutWidth}></div>
     {/if}
+    {#if !catalogOnly}
     <div class="collection-sidebar-column" class:sidebar-collapsed={sidebarCollapsed}>
       <div class="collection-sidebar-scroll">
         <div class="collection-panel-slot scan-summary-slot" inert={sidebarCollapsed}>
@@ -742,6 +755,7 @@
         </div>
       </div>
     </div>
+    {/if}
 
     <div class="workspace-scroll workspace-content-scroll" bind:this={contentScrollViewport}>
       <div class="workspace-status">
@@ -753,13 +767,15 @@
         {/if}
       </div>
       <div class="workspace-content" id="workspace-content">
-        <WorkspaceHeader title={page === 'collection' ? '카드풀' : '덱 추천'}
-          description={page === 'collection' ? '전체 카드 목록과 카드별 보유 수량을 확인하세요.'
+        <WorkspaceHeader title={pageTitle}
+          description={catalogOnly ? 'PC의 Chrome 또는 Edge에서 보유 카드를 추출하고 보유 카드에 맞는 덱을 추천받을 수 있습니다.'
+            : page === 'collection' ? '전체 카드 목록과 카드별 보유 수량을 확인하세요.'
             : '보유 카드로 구성하기 쉬운 티어 덱과 부족한 카드의 획득처를 확인하세요.'} />
         {#key page}
           <div class:workspace-page-enter={animatePageChange}>
             {#if page === 'decks'}
-              <DeckWorkspace scan={result} {coverage} {codex} {scrollViewport} dropRates={catalog.dropRates} onScan={sidebarCollapsed ? showScanControls : undefined}
+              <DeckWorkspace scan={result} {coverage} {codex} {scrollViewport} dropRates={catalog.dropRates}
+                {catalogOnly} onScan={!catalogOnly && sidebarCollapsed ? showScanControls : undefined}
                 bind:dockedResults={dockedDeckResults} onConnect={() => { if (!accountOpen) accountPanel(); }} onReview={openReview} />
             {:else}
               <section class="panel collection-gallery" aria-label="카드 갤러리">
@@ -767,8 +783,7 @@
                   <CollectionExplorer {collection} scan={result} {coverage} dropRates={catalog.dropRates} onReview={openReview} layoutWidth={galleryLayoutWidth}
                     bind:view={collectionView} ready={collectionReady} {scope} {scopeCounts} {scopeDocked} {scrollViewport}
                     onScopeChange={changeScope} onDockChange={dockScope}
-                    emptyHint={hasPending ? '검토 대기에서 카드 번호와 수량을 확인하세요.'
-                    : canUseDevice ? '휴대폰의 카드 목록을 스캔하면 보유 카드가 표시됩니다.' : 'PC의 Chrome이나 Edge에서 휴대폰을 연결해 카드 목록을 스캔하세요.'} />
+                    {catalogOnly} emptyHint={collectionScanHint} />
                 {/key}
               </section>
             {/if}
@@ -781,6 +796,7 @@
 </div>
 </div>
 
+{#if !catalogOnly}
   <dialog class="review-dialog reset-scan-dialog" id="reset-scan" bind:this={resetScanDialog} role="alertdialog"
     aria-labelledby="reset-scan-title" aria-describedby="reset-scan-warning"
     oncancel={(event) => { if (resettingScan) event.preventDefault(); }}>
@@ -921,3 +937,4 @@
       </div>
     {/if}
   </dialog>
+{/if}

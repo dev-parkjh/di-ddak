@@ -26,7 +26,7 @@
 
   let { card, trigger, local, gameEffects, quantity, scan = null, coverage = 'none', onReview, navigation, initialPrintingId,
     onPrintingChange, getShareUrl, prepareMorphTarget, dropRates, onClose }: {
-    card: CollectionCard; local?: Art; gameEffects?: CardEffectSection[]; quantity: string; scan?: Scan | null; coverage?: ScanCoverage;
+    card: CollectionCard; local?: Art; gameEffects?: CardEffectSection[]; quantity?: string; scan?: Scan | null; coverage?: ScanCoverage;
     trigger?: HTMLButtonElement;
     onReview?: (id: string) => void;
     navigation?: CardNavigation;
@@ -393,16 +393,16 @@
             </div>
           {/if}
           {#if showPrintings}
-            <div class="printing-picker" role="group" aria-label="판본별 보유 수량">
+            <div class="printing-picker" role="group" aria-label={quantity === undefined ? '판본' : '판본별 보유 수량'}>
               <p class="picker-heading">판본</p>
               <ul class="printing-list">
                 {#each printings as printing (printing.id)}
                   {@const count = printingCount(printing.id)}
                   <li>
                     <button type="button" class="printing-option" aria-pressed={activePrinting?.id === printing.id}
-                      aria-label={`${printing.label} · ${count === null ? '보유 수량 미확인' : '보유 ' + format.format(count) + '장'}`}
+                      aria-label={quantity === undefined ? printing.label : `${printing.label} · ${count === null ? '보유 수량 미확인' : '보유 ' + format.format(count) + '장'}`}
                       onclick={() => selectPrinting(printing.id)}>
-                      <span class="printing-preview" class:unowned={count === 0}>
+                      <span class="printing-preview" class:unowned={quantity !== undefined && count === 0}>
                         {#if printing.face}
                           <span class="printing-surface"><CollectionArt images={[printing.face]} {language} gameText={printing.texts[language]}>
                             {#snippet empty()}<ImageOff size={19} strokeWidth={1.5} aria-hidden="true" />{/snippet}
@@ -410,7 +410,9 @@
                         {:else}
                           <ImageOff size={19} strokeWidth={1.5} aria-hidden="true" />
                         {/if}
-                        <span class="printing-count" class:unknown={count === null} aria-hidden="true">{count === null ? '—' : format.format(count)}</span>
+                        {#if quantity !== undefined}
+                          <span class="printing-count" class:unknown={count === null} aria-hidden="true">{count === null ? '—' : format.format(count)}</span>
+                        {/if}
                         <span class="printing-label">{printing.label}</span>
                       </span>
                     </button>
@@ -426,7 +428,7 @@
             {#if type}<li class="badge" lang={language}>{type}</li>{/if}
             {#if level !== null}<li class="badge">Lv.{level}</li>{/if}
             {#if rarity}<li class="badge">{rarity}</li>{/if}
-            {#if onReview && cardItems.length}
+            {#if quantity !== undefined && onReview && cardItems.length}
               <li>
                 <button type="button" class="badge quantity-badge quantity-edit" aria-haspopup="dialog" aria-controls="scan-review"
                   aria-label={`${quantityLabel} · 수량 수정`} title={printingStatus ? `수량 수정 · ${printingStatus}` : '수량 수정'}
@@ -434,7 +436,7 @@
                   {quantityLabel}<Pencil size={12} aria-hidden="true" />
                 </button>
               </li>
-            {:else}
+            {:else if quantity !== undefined}
               <li class="badge quantity-badge" title={printingStatus || undefined}>{quantityLabel}</li>
             {/if}
           </ul>
