@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-public/
+dist-local-web/
+downloads/
+release/
+.DS_Store
+/data/.game-card-illustrations.lock
+/data/.game-card-display.lock
+/data/.game-card-web.lock
+.venv/
+__pycache__/

@@ -1,0 +1,11 @@
+services:
+  web:
+    image: di-ddak:web
+    build:
+      context: .
+      args:
+        VITE_RELEASE_REPOSITORY: "${VITE_RELEASE_REPOSITORY:-}"
+    ports:
+      - "${DI_DDAK_WEB_PORT:-8080}:8080"
+    volumes:
+      - "${DI_DDAK_DOWNLOAD_DIR:-./downloads}:/downloads:ro"

@@ -1,0 +1,680 @@
+<script lang="ts">
+  import { tick, untrack } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
+  import {
+    ChevronDown, Layers2, LoaderCircle, RotateCcw, Search, SlidersHorizontal, X
+  } from '@lucide/svelte';
+  import { canonicalCardId } from '../shared/card-data.mjs';
+  import { cardPrintings } from '../shared/card-printings.mjs';
+  import type { Art, CardEffectSection, Color, Item, PackDropRates, Scan } from './model';
+  import CollectionArt from './CollectionArt.svelte';
+  import CollectionCardDetail from './CollectionCardDetail.svelte';
+  import CollectionScope from './CollectionScope.svelte';
+  import Select from './Select.svelte';
+  import { localCardArt, localCardEffects } from './lib/personal-art';
+  import { openCardDetail } from './lib/card-detail-transition';
+  import { cardArtCandidates } from './lib/card-details';
+  import { buildCardRelations } from './lib/card-relations';
+  import { collectionGalleryLayout, collectionGalleryRows, collectionGalleryTiles, type GalleryCard } from './lib/collection-gallery';
+  import { collectionPrintingCounts, collectionPrintingQuantity, isOwnedPrintingItem, type CollectionPrinting } from './lib/collection-printings';
+  import { printingFace } from './lib/game-faces';
+  import {
+    COLOR_LABELS, TYPE_LABELS, buildCollectionSearch, collectionFacets, collectionQuantityLabel, emptyCollectionFilters,
+    filterCollection, productLabel, relatedCollectionMatches, type CollectionCard, type CollectionFacetField, type CollectionSort, type ScanCoverage, type Scope
+  } from './lib/collection-catalog';
+
+  let { collection, scan, coverage = 'complete', dropRates, onReview, layoutWidth, scope, scopeCounts, scopeDocked,
+    scrollViewport, onScopeChange, onDockChange, emptyHint = '카드풀을 불러오면 보유 카드가 표시됩니다.' }: {
+    collection: CollectionCard[]; scan?: Scan | null; coverage?: ScanCoverage; dropRates?: PackDropRates; onReview?: (id: string) => void;
+    layoutWidth: number; scope: Scope; scopeCounts: Record<Scope, number>; scopeDocked: boolean; scrollViewport?: HTMLDivElement;
+    onScopeChange: (scope: Scope) => void; onDockChange: (docked: boolean) => void; emptyHint?: string;
+  } = $props();
+
+  const number = new Intl.NumberFormat('ko-KR');
+  const recentArtLimit = 128;
+  const packPreviewCount = 4;
+  const printingIndicatorDuration = 150;
+  type FacetOption = { value: string; label: string };
+  type FacetGroup = { field: CollectionFacetField; label: string; options: FacetOption[]; extraOptions?: FacetOption[]; disabled?: boolean };
+  const quantityOptions: FacetOption[] = [
+    { value: '1', label: '1장' }, { value: '2', label: '2장' },
+    { value: '3', label: '3장' }, { value: '4+', label: '4장 이상' }
+  ];
+  const sortOptions: { value: CollectionSort; label: string }[] = [
+    { value: 'relevance', label: '검색 관련도순' },
+    { value: 'id', label: '카드 번호순' }, { value: 'name', label: '이름순' },
+    { value: 'quantity-desc', label: '보유 수량 많은순' }, { value: 'quantity-asc', label: '보유 수량 적은순' },
+    { value: 'level', label: '레벨순' }
+  ];
+
+  let filters = $state(emptyCollectionFilters());
+  let sort = $state<CollectionSort>('relevance');
+  let advancedOpen = $state(false);
+  let packsExpanded = $state(false);
+  let selection = $state.raw<{ tile: GalleryCard; openedKey: string; trigger: HTMLButtonElement; printingId?: string }>();
+  let focusedKey = $state('');
+  let morphTargetKey = $state('');
+  const combinedPreviews = new SvelteMap<string, CollectionPrinting>();
+  let showRelated = $state(false);
+  let showPrintings = $state(false);
+  let switchingPrintings = $state(false);
+  let loadingOffset = $state(32);
+  let printingFrame = 0;
+  let printingTimer: ReturnType<typeof setTimeout>;
+  let localImages = $state.raw<Record<string, Art>>({});
+  let localEffects = $state.raw<Record<string, CardEffectSection[]>>({});
+  let explorer = $state<HTMLDivElement>();
+  let stickyStart = $state<HTMLDivElement>();
+  let controls = $state<HTMLDivElement>();
+  let gallery = $state<HTMLUListElement>();
+  let galleryWidth = $state(0);
+  let visibleRange = $state.raw<{ start: number; end: number }>();
+  let frame = 0;
+  const scoped = $derived(scope === 'all' ? collection : collection.filter(card =>
+    ((card.quantity ?? 0) > 0) === (scope === 'owned')));
+  const facets = $derived(collectionFacets(collection));
+  const packOptions = $derived(facets.packs.map(value => ({ value, label: productLabel(value) })));
+  const quantityAvailable = $derived(scope !== 'missing' && coverage !== 'none');
+  const facetGroups: FacetGroup[] = $derived([
+    { field: 'type', label: '카드 종류', options: facets.types.map(value => ({ value, label: TYPE_LABELS[value] || value })) },
+    { field: 'level', label: '레벨', options: facets.levels.map(level => ({ value: String(level), label: 'Lv.' + level })) },
+    { field: 'rarity', label: '레어리티', options: facets.rarities.map(value => ({ value, label: value })) },
+    { field: 'pack', label: '획득 상품', options: packOptions.slice(0, packPreviewCount), extraOptions: packOptions.slice(packPreviewCount) },
+    { field: 'quantity', label: '보유 수량', options: quantityOptions, disabled: !quantityAvailable }
+  ]);
+  const cardRelations = $derived(buildCardRelations(collection));
+  const search = $derived(buildCollectionSearch(collection, localEffects));
+  const hasSearchQuery = $derived(Boolean(filters.query.trim()));
+  const related = $derived(showRelated && hasSearchQuery ? relatedCollectionMatches(collection, filters.query, cardRelations, search) : undefined);
+  const results = $derived(filterCollection(scoped, filters, sort, related, hasSearchQuery ? search : undefined));
+  const filterTags = $derived(facetGroups.flatMap(({ field, options, extraOptions = [] }) => {
+    const choices = [...options, ...extraOptions];
+    return filters[field].map(value => ({ field, value, label: choices.find(option => option.value === value)?.label ?? value }));
+  }));
+  const filtered = $derived(Boolean(hasSearchQuery || filters.colors.length || filterTags.length));
+  const selected = $derived(selection && collection.find(card => card.id === selection?.tile.card.id));
+  const grid = $derived(collectionGalleryLayout(galleryWidth || layoutWidth, layoutWidth || galleryWidth, Boolean(related?.size), showPrintings));
+  const ownedByCard = $derived.by(() => {
+    const groups = new Map<string, Item[]>();
+    if (!showPrintings) return groups;
+    for (const item of scan?.items ?? []) {
+      if (!item.id || !isOwnedPrintingItem(item)) continue;
+      const id = canonicalCardId(item.id);
+      const group = groups.get(id);
+      if (group) group.push(item);
+      else groups.set(id, [item]);
+    }
+    return groups;
+  });
+  const tileGroups = $derived.by(() => results.map((card): GalleryCard[] => {
+    const combined = { key: card.id, card, quantity: card.quantity };
+    const printings = showPrintings ? cardPrintings(card.id, { gameLabels: true }) : [];
+    if (printings.length < 2) return [combined];
+    const counts = collectionPrintingCounts(printings, ownedByCard.get(card.id) ?? [], card.quantity);
+    return printings.map((printing, index) => ({
+      key: index === 0 ? card.id : `${card.id}:${printing.id}`,
+      card, printing,
+      quantity: collectionPrintingQuantity(counts, printing.id, coverage === 'complete' && card.quantity !== null),
+      unassigned: index === 0 ? counts.unassigned : undefined
+    }));
+  }));
+  const galleryOrder = $derived(collectionGalleryTiles(tileGroups));
+  const galleryColumns = $derived(grid.columns);
+  const galleryRowCount = $derived(Math.ceil(galleryOrder.length / galleryColumns));
+  const selectedIndex = $derived(selection ? galleryOrder.findIndex(tile => tile.key === selection?.tile.key) : -1);
+  const previousCard = $derived(galleryOrder[selectedIndex - 1]?.key);
+  const nextCard = $derived(selectedIndex < 0 ? undefined : galleryOrder[selectedIndex + 1]?.key);
+  const galleryCards = $derived.by(() => {
+    const { start, end } = visibleRange ?? { start: 0, end: galleryColumns * 2 };
+    if (!focusedKey && !selection && !morphTargetKey) return galleryOrder.slice(start, end);
+    const pinned = new Set([focusedKey, selection?.tile.key, selection?.openedKey, morphTargetKey]);
+    return galleryOrder.filter(tile => (tile.index >= start && tile.index < end) || pinned.has(tile.key));
+  });
+
+  $effect.pre(() => {
+    if (!quantityAvailable) filters.quantity = [];
+  });
+
+  $effect(() => {
+    void results;
+    void showPrintings;
+    untrack(() => {
+      const top = stickyStart?.getBoundingClientRect().top;
+      if (scrollViewport && top !== undefined) {
+        const viewportTop = scrollViewport.getBoundingClientRect().top;
+        if (top < viewportTop) scrollViewport.scrollBy(0, top - viewportTop);
+      }
+      scheduleLayout();
+    });
+  });
+
+  $effect(() => {
+    const viewport = scrollViewport;
+    if (!explorer || !controls || !viewport) return;
+    const observer = new ResizeObserver(scheduleLayout);
+    observer.observe(viewport);
+    observer.observe(explorer);
+    observer.observe(controls);
+    if (gallery) observer.observe(gallery);
+    viewport.addEventListener('scroll', scheduleLayout, { passive: true });
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener('scroll', scheduleLayout);
+    };
+  });
+
+  $effect(() => {
+    void grid;
+    void galleryRowCount;
+    scheduleLayout();
+  });
+
+  $effect(() => () => {
+    cancelAnimationFrame(frame);
+    cancelAnimationFrame(printingFrame);
+    clearTimeout(printingTimer);
+  });
+
+  function scheduleLayout() {
+    if (!frame) frame = requestAnimationFrame(measureLayout);
+  }
+
+  function measureLayout() {
+    frame = 0;
+    if (!stickyStart || !controls || !scrollViewport) return;
+    const scrollTopEdge = scrollViewport.getBoundingClientRect().top;
+    const toolbar = controls.getBoundingClientRect();
+    const docked = stickyStart.getBoundingClientRect().top <= scrollTopEdge + .5 && toolbar.top >= scrollTopEdge - .5;
+    onDockChange(docked);
+    if (!gallery) return;
+
+    const list = gallery.getBoundingClientRect();
+    const viewportTop = docked ? toolbar.bottom : scrollTopEdge;
+    const viewportBottom = scrollTopEdge + scrollViewport.clientHeight;
+    if (switchingPrintings) {
+      const top = Math.max(list.top, viewportTop);
+      const bottom = Math.min(list.bottom, viewportBottom);
+      loadingOffset = bottom > top ? (top + bottom) / 2 - list.top : 32;
+    }
+    const rows = collectionGalleryRows(galleryRowCount, grid.stride, viewportTop - list.top, viewportBottom - list.top);
+    const start = rows.start * galleryColumns;
+    const end = rows.end * galleryColumns;
+    if (visibleRange?.start !== start || visibleRange.end !== end) visibleRange = { start, end };
+  }
+
+  $effect(() => {
+    let current = true;
+    void localCardEffects().then(effects => { if (current) localEffects = effects; });
+    return () => { current = false; };
+  });
+
+  const visibleIds = $derived([...new Set(galleryCards.map(({ card }) => card.id))].join(','));
+  let artQueue = Promise.resolve();
+  const imageCache = new Map<string, Art | undefined>();
+  $effect(() => {
+    let current = true;
+    const ids = visibleIds ? visibleIds.split(',') : [];
+    // Finish work already in flight and skip windows the user has since scrolled past.
+    artQueue = artQueue.then(async () => {
+      if (!current) return;
+      const needed = ids.filter(id => !imageCache.has(id));
+      if (needed.length) {
+        const images = await localCardArt(needed).catch((): Record<string, Art> => ({}));
+        for (const id of needed) imageCache.set(id, images[id]);
+      }
+      // Keep nearby results available when the scroll direction changes.
+      for (const id of ids) {
+        const art = imageCache.get(id);
+        imageCache.delete(id);
+        imageCache.set(id, art);
+      }
+      const limit = Math.max(recentArtLimit, ids.length);
+      for (const id of imageCache.keys()) {
+        if (imageCache.size <= limit) break;
+        imageCache.delete(id);
+      }
+      if (current) localImages = Object.fromEntries([...imageCache].filter((entry): entry is [string, Art] => Boolean(entry[1])));
+    });
+    return () => { current = false; };
+  });
+
+  function quantityLabel(card: CollectionCard) {
+    return collectionQuantityLabel(card.quantity, coverage);
+  }
+
+  function toggleValue<T>(values: T[], value: T): T[] {
+    return values.includes(value) ? values.filter(entry => entry !== value) : [...values, value];
+  }
+
+  function togglePrintings() {
+    if (switchingPrintings) return;
+    if (!results.length) {
+      showPrintings = !showPrintings;
+      return;
+    }
+
+    switchingPrintings = true;
+    scheduleLayout();
+    const started = performance.now();
+    // Paint the indicator before recalculating the gallery.
+    printingFrame = requestAnimationFrame(() => {
+      printingFrame = requestAnimationFrame(() => {
+        showPrintings = !showPrintings;
+        printingFrame = requestAnimationFrame(() => {
+          const remaining = Math.max(0, printingIndicatorDuration - (performance.now() - started));
+          printingTimer = setTimeout(() => switchingPrintings = false, remaining);
+        });
+      });
+    });
+  }
+
+  function selectAdjacentCard(key: string) {
+    const tile = galleryOrder.find(entry => entry.key === key);
+    if (selection && tile) selection = { ...selection, tile, printingId: galleryPrinting(tile)?.id };
+  }
+
+  function galleryPrinting(tile: GalleryCard) {
+    return tile.printing ?? combinedPreviews.get(tile.card.id);
+  }
+
+  function openGalleryCard(button: HTMLButtonElement, tile: GalleryCard) {
+    const preferred = galleryPrinting(tile);
+    const printing = preferred ?? cardPrintings(tile.card.id)[0];
+    void openCardDetail(button, trigger => {
+      selection = { tile, openedKey: tile.key, trigger, printingId: preferred?.id };
+    }, printing && printingFace(printing));
+  }
+
+  function galleryButton(key: string) {
+    return gallery?.querySelector<HTMLButtonElement>(`[data-card-key="${CSS.escape(key)}"] > button`);
+  }
+
+  async function prepareMorphTarget(cardId: string, printingId?: string) {
+    const tile = galleryOrder.find(entry => entry.card.id === cardId && entry.printing?.id === printingId)
+      ?? galleryOrder.find(entry => entry.card.id === cardId);
+    morphTargetKey = tile?.key ?? '';
+    if (!tile) return;
+
+    if (!tile.printing) {
+      const printing = cardPrintings(cardId, { gameLabels: true }).find(entry => entry.id === printingId);
+      if (printing && printing.kind !== 'base' && printingFace(printing)) combinedPreviews.set(cardId, printing);
+      else combinedPreviews.delete(cardId);
+    }
+    // A target outside the virtualized range needs to mount before it can be measured.
+    await tick();
+    return galleryButton(tile.key) ?? undefined;
+  }
+
+  function closeGalleryDetail() {
+    selection = undefined;
+    morphTargetKey = '';
+  }
+
+  async function moveCardFocus(event: KeyboardEvent, index: number) {
+    if (event.key !== 'Tab' || event.ctrlKey || event.altKey || event.metaKey) return;
+    const next = index + (event.shiftKey ? -1 : 1);
+    const tile = galleryOrder[next];
+    if (!tile) return;
+    event.preventDefault();
+    focusedKey = tile.key;
+    await tick();
+    const button = galleryButton(tile.key);
+    if (!button) return;
+    button.focus({ preventScroll: true });
+    revealGalleryCard(button);
+  }
+
+  function revealGalleryCard(button: HTMLButtonElement) {
+    if (!scrollViewport) return;
+    const viewportTop = scrollViewport.getBoundingClientRect().top;
+    const viewportBottom = viewportTop + scrollViewport.clientHeight;
+    const rect = button.getBoundingClientRect();
+    const top = Math.max(viewportTop, controls?.getBoundingClientRect().bottom ?? 0) + 4;
+    if (rect.top < top) scrollViewport.scrollBy(0, rect.top - top);
+    else if (rect.bottom > viewportBottom && rect.top > top) {
+      scrollViewport.scrollBy(0, Math.min(rect.top - top, rect.bottom - viewportBottom + 4));
+    }
+  }
+
+</script>
+
+{#snippet facetButton(field: CollectionFacetField, { value, label }: FacetOption, disabled?: boolean)}
+  <button type="button" class="facet-choice" aria-pressed={filters[field].includes(value)} {disabled}
+    onclick={() => filters[field] = toggleValue(filters[field], value)}>{label}</button>
+{/snippet}
+
+<div class="collection-explorer" bind:this={explorer} bind:clientWidth={galleryWidth}>
+  <div class="collection-tools" class:docked={scopeDocked} inert={scopeDocked}>
+    <CollectionScope {scope} counts={scopeCounts} hasHoldings={coverage !== 'none'} onChange={onScopeChange} />
+  </div>
+  {#if coverage === 'none'}
+    <p class="scope-note">{emptyHint} 보유 기록이 없는 카드는 0으로 표시됩니다.</p>
+  {:else if coverage === 'partial' && scope !== 'owned'}
+    <p class="scope-note">현재 카드풀에 보유 기록이 없는 카드는 0으로 표시됩니다. 전체 목록 스캔과 검토를 마치면 실제 미보유 여부를 확인할 수 있습니다.</p>
+  {/if}
+  <div class="sticky-start" bind:this={stickyStart} aria-hidden="true"></div>
+  <div class="explorer-controls" bind:this={controls}>
+    <div class="filter-controls">
+      <div class="search-tools">
+        <label class="search catalog-search">
+          <Search size={17} aria-hidden="true" />
+          <input type="search" aria-label="카드 통합검색" placeholder="카드 이름, 효과, 속성 통합검색"
+            bind:value={filters.query} />
+        </label>
+        <button class="button outline advanced-toggle" class:enabled={advancedOpen || filterTags.length > 0}
+          aria-expanded={advancedOpen} aria-controls="collection-advanced" onclick={() => advancedOpen = !advancedOpen}>
+          <SlidersHorizontal size={15} aria-hidden="true" /> 상세 필터
+          {#if filterTags.length}<span class="filter-count">{filterTags.length}</span>{/if}
+        </button>
+      </div>
+
+      <div class="filter-row">
+        {#if facets.colors.length}
+          <div class="color-filter" role="group" aria-label="카드 색상">
+            <span class="field-heading">색상</span>
+            <button type="button" class="facet-choice" aria-pressed={!filters.colors.length}
+              onclick={() => filters.colors = []}>전체</button>
+            {#each facets.colors as color (color)}
+              <button type="button" class="facet-choice" aria-pressed={filters.colors.includes(color)}
+                onclick={() => filters.colors = toggleValue(filters.colors, color)}>
+                <span class="color-dot" data-color={color} aria-hidden="true"></span>{COLOR_LABELS[color]}
+              </button>
+            {/each}
+          </div>
+        {/if}
+        <button type="button" class="facet-choice printing-toggle" aria-pressed={showPrintings} aria-disabled={switchingPrintings}
+          aria-controls={results.length ? 'collection-card-results' : undefined} onclick={togglePrintings}>
+          레어도 펼쳐보기
+        </button>
+      </div>
+
+      <div id="collection-advanced" class="filter-collapse" class:expanded={advancedOpen} inert={!advancedOpen}>
+        <div class="filter-collapse-content">
+          <div class="advanced-filters">
+            {#each facetGroups as { field, label, options, extraOptions, disabled } (field)}
+              {#if options.length}
+                <div class="facet-row" role="group" aria-labelledby={`collection-facet-${field}`}>
+                  <span class="facet-heading" id={`collection-facet-${field}`}>{label}</span>
+                  <div class="facet-options">
+                    {#each options as option (option.value)}
+                      {@render facetButton(field, option, disabled)}
+                    {/each}
+                    {#if extraOptions?.length}
+                      {@const extraSelected = extraOptions.filter(({ value }) => filters[field].includes(value)).length}
+                      <button type="button" class="pack-disclosure" aria-expanded={packsExpanded} aria-controls="collection-extra-packs"
+                        onclick={() => packsExpanded = !packsExpanded}>
+                        {packsExpanded ? '접기' : `${extraOptions.length}개 더 보기`}
+                        {#if !packsExpanded && extraSelected}<span class="pack-selection">{extraSelected}개 선택</span>{/if}
+                        <ChevronDown size={14} aria-hidden="true" />
+                      </button>
+                      <div class="facet-options extra-packs" id="collection-extra-packs" hidden={!packsExpanded}>
+                        {#each extraOptions as option (option.value)}
+                          {@render facetButton(field, option)}
+                        {/each}
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+              {/if}
+            {/each}
+          </div>
+        </div>
+      </div>
+
+      {#if filterTags.length}
+        <div class="filter-collapse" class:expanded={!advancedOpen} inert={advancedOpen}>
+          <div class="filter-collapse-content">
+            <div class="filter-tags" aria-label="적용한 상세 필터">
+              {#each filterTags as tag (`${tag.field}:${tag.value}`)}
+                <button type="button" aria-label={tag.label + ' 필터 해제'}
+                  onclick={() => filters[tag.field] = filters[tag.field].filter(value => value !== tag.value)}>
+                  {tag.label}<X size={12} aria-hidden="true" />
+                </button>
+              {/each}
+            </div>
+          </div>
+        </div>
+      {/if}
+    </div>
+    <div class="view-toolbar">
+      <span class="result-count" aria-live="polite"><b>{number.format(results.length)}</b>종</span>
+      <button type="button" class="facet-choice" aria-label="필터 초기화" disabled={!filtered}
+        onclick={() => filters = emptyCollectionFilters()}>
+        <RotateCcw size={13} aria-hidden="true" /> 초기화
+      </button>
+      <button type="button" class="facet-choice" aria-pressed={hasSearchQuery && showRelated} disabled={!hasSearchQuery}
+        title={hasSearchQuery ? '검색한 카드의 진화 계열, 그룹, 효과 연계 카드를 함께 표시합니다.' : '카드를 검색하면 관련 카드를 볼 수 있습니다.'}
+        onclick={() => showRelated = !showRelated}>관련 카드 보기</button>
+      <div class="card-sort">
+        <Select label="카드 정렬" options={sortOptions} bind:value={sort} />
+      </div>
+    </div>
+  </div>
+
+  {#if results.length}
+    <div class="gallery-region">
+      <ul class="card-gallery" id="collection-card-results" aria-busy={switchingPrintings}
+        role="list" aria-label={showPrintings ? '검색된 카드와 판본' : '검색된 카드'} bind:this={gallery}
+        style:grid-template-columns={`repeat(${galleryColumns}, minmax(0, 1fr))`}
+        style:grid-template-rows={`repeat(${galleryRowCount}, ${grid.rowHeight}px)`}
+        style:gap={`${grid.rowGap}px ${grid.columnGap}px`} style:padding-inline={`${grid.inset}px`}
+        style:--caption-height={`${grid.captionHeight}px`}>
+        {#each galleryCards as tile (tile.key)}
+          {@const { card, index, key, printing, quantity, unassigned } = tile}
+          {@const relation = related?.get(card.id)}
+          {@const rarity = printing?.rarity || card.rarity}
+          {@const artworkPrinting = printing ?? combinedPreviews.get(card.id)}
+          {@const face = artworkPrinting && printingFace(artworkPrinting)}
+          {@const images = face ? [face] : !printing || printing.kind === 'base' ? cardArtCandidates(card.id, localImages[card.id], card.image) : []}
+          {@const unknown = Boolean(printing && quantity === null)}
+          {@const unassignedLabel = unassigned ? `판본 미확인 ${number.format(unassigned)}장` : ''}
+          <li data-card-key={key} aria-setsize={galleryOrder.length} aria-posinset={index + 1}
+            style:grid-row={Math.floor(index / galleryColumns) + 1} style:grid-column={index % galleryColumns + 1}>
+            <button class="card-tile" class:unowned={!quantity} aria-haspopup="dialog"
+              onclick={(event) => openGalleryCard(event.currentTarget, tile)}
+              onfocus={() => focusedKey = key} onblur={() => { if (focusedKey === key) focusedKey = ''; }}
+              onkeydown={(event) => moveCardFocus(event, index)}
+              aria-label={[card.name, card.id, printing?.label, unknown ? '보유 수량 미확인' : collectionQuantityLabel(quantity, coverage), unassignedLabel, relation, '상세 보기'].filter(Boolean).join(', ')}>
+              <span class="card-face"><CollectionArt {images} /></span>
+              <span class="card-caption" class:with-printing={Boolean(printing)}>
+                <span class="card-name" title={card.name}>{card.name}</span>
+                {#if printing}<span class="printing-name" title={printing.label}>{printing.label}</span>{/if}
+                <span class="card-meta">{card.id}{#if rarity}<span class="meta-rule"></span>{rarity}{/if}</span>
+                <span class="card-quantity" class:unknown title={unassignedLabel || undefined}>
+                  {unknown ? '미확인' : number.format(quantity ?? 0)}
+                </span>
+              </span>
+              {#if relation}<span class="relation-badge">{relation}</span>{/if}
+            </button>
+          </li>
+        {/each}
+      </ul>
+      {#if switchingPrintings}
+        <div class="gallery-loading" role="status" style:top={`${loadingOffset}px`}>
+          <LoaderCircle size={28} class="spin" aria-hidden="true" />
+          <span>카드 목록 전환 중</span>
+        </div>
+      {/if}
+    </div>
+  {:else if scoped.length}
+    <div class="empty">
+      <span class="empty-icon"><Search size={24} strokeWidth={1.5} /></span>
+      <strong>조건에 맞는 카드가 없습니다</strong>
+      <button class="button outline" onclick={() => filters = emptyCollectionFilters()}>필터 초기화</button>
+    </div>
+  {:else}
+    <div class="empty">
+      <span class="empty-icon"><Layers2 size={27} strokeWidth={1.5} /></span>
+      {#if scope === 'missing'}<strong>도감의 모든 카드를 보유하고 있습니다</strong>
+      {:else}<strong>집계된 카드가 없습니다</strong><p>{emptyHint}</p>{/if}
+      <button class="button outline" onclick={() => onScopeChange('all')}>전체 보기</button>
+    </div>
+  {/if}
+</div>
+
+{#if selected}
+  <CollectionCardDetail card={selected} trigger={selection?.trigger}
+    local={localImages[selected.id]} gameEffects={localEffects[selected.id]} quantity={quantityLabel(selected)} {scan} {coverage} {onReview}
+    initialPrintingId={selection?.printingId}
+    navigation={{ previous: previousCard, next: nextCard, select: selectAdjacentCard }}
+    {prepareMorphTarget} {dropRates} onClose={closeGalleryDetail} />
+{/if}
+
+<style>
+  .collection-explorer {
+    --inset: var(--workspace-toolbar-inset);
+    container: collection / inline-size;
+    min-width: 0;
+  }
+  .collection-tools {
+    margin: var(--workspace-toolbar-top) var(--inset) 0;
+    transition: opacity 140ms ease, transform 180ms cubic-bezier(0.16, 1, 0.3, 1), visibility 180ms;
+  }
+  .collection-tools.docked { opacity: 0; transform: translateY(-4px); visibility: hidden; }
+  .scope-note { margin: 9px var(--inset) 0; color: var(--muted); font-size: 12px; }
+  .sticky-start { block-size: 0; }
+  .explorer-controls {
+    position: sticky; inset-block-start: 0; z-index: 5;
+    display: flex; flex-direction: column;
+    border-bottom: 1px solid var(--border); background: var(--paper);
+    max-block-size: max(72px, calc(100dvh - var(--workspace-header-height) - 80px));
+  }
+  .filter-controls {
+    min-block-size: 0; overflow: auto;
+    padding: 16px var(--inset) 12px;
+  }
+  .search-tools { display: flex; align-items: stretch; gap: 8px; margin-block-end: 12px; }
+  .catalog-search { flex: 1; min-width: 0; }
+  .catalog-search input { height: 38px; }
+  .advanced-toggle.enabled { background: var(--wash); color: var(--accent); border-color: #aeb9e6; }
+  .filter-count { display: inline-grid; place-items: center; min-width: 16px; padding: 1px 4px; background: var(--accent); color: white; border-radius: 4px; font-size: 10px; }
+  .filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+  .color-filter, .facet-options, .filter-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .field-heading { margin-right: 4px; font-size: 12px; font-weight: 650; color: var(--muted); }
+  .facet-choice {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; color: var(--ink);
+    border: 1px solid var(--border); border-radius: 6px; background: var(--paper);
+    padding: 4px 10px; min-height: 32px; min-width: 44px; max-width: 100%;
+    font-size: 12px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere;
+  }
+  .facet-choice:hover:not(:disabled), .filter-tags button:hover { border-color: var(--accent); }
+  .facet-choice[aria-pressed="true"] {
+    color: white; background: var(--accent); border-color: var(--accent);
+  }
+  .facet-choice[aria-pressed="true"]:hover {
+    background: var(--accent-hover); border-color: var(--accent-hover);
+  }
+  .facet-choice:disabled { color: var(--muted); opacity: .6; }
+  .facet-choice .color-dot { flex: none; }
+  .facet-choice[aria-pressed="true"] .color-dot { outline: 1px solid white; }
+  .filter-collapse { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--collection-panel-motion); }
+  .filter-collapse.expanded { grid-template-rows: 1fr; }
+  .filter-collapse-content { min-block-size: 0; overflow: clip; overflow-clip-margin: 5px; }
+  .advanced-filters, .filter-tags { margin-block-start: 12px; }
+  .advanced-filters { border: 1px solid var(--border); border-radius: 7px; }
+  .extra-packs[hidden] { display: none; }
+  .facet-row { display: grid; grid-template-columns: 88px minmax(0, 1fr); }
+  .facet-row + .facet-row { border-block-start: 1px solid var(--border); }
+  .facet-heading {
+    display: flex; align-items: flex-start; padding: 16px 10px;
+    background: var(--wash); color: var(--ink); font-size: 12px; font-weight: 650;
+  }
+  .facet-row:first-child .facet-heading { border-start-start-radius: 6px; }
+  .facet-row:last-child .facet-heading { border-end-start-radius: 6px; }
+  .facet-row > .facet-options { padding: 8px 10px; }
+  .extra-packs { flex-basis: 100%; }
+  .pack-disclosure {
+    display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 4px 7px;
+    border: 0; border-radius: 6px; background: transparent; color: var(--accent); font-size: 12px; font-weight: 650;
+  }
+  .pack-disclosure:hover { background: var(--wash); }
+  .pack-disclosure[aria-expanded="true"] :global(svg) { transform: rotate(180deg); }
+  .pack-selection { color: var(--muted); font-size: 11px; }
+  .filter-tags button {
+    display: inline-flex; align-items: center; gap: 5px; border-radius: 5px;
+    padding: 3px 6px; min-height: 26px; border: 1px solid #ccd4f2;
+    background: var(--wash); color: var(--accent); font-size: 11px; font-weight: 600;
+  }
+  .view-toolbar {
+    flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 9px;
+    padding: 8px var(--inset); border-block-start: 1px solid var(--border);
+  }
+  .result-count { color: var(--muted); white-space: nowrap; font-size: 12px; }
+  .result-count b { color: var(--ink); font-size: 16px; font-weight: 700; margin-right: 2px; font-variant-numeric: tabular-nums; }
+  .card-sort { margin-inline-start: auto; width: min(100%, 146px); --select-height: 32px; }
+
+  .printing-toggle { margin-inline-start: auto; }
+  .printing-toggle[aria-disabled="true"] { cursor: wait; }
+  .gallery-region { position: relative; margin-block-start: 10px; }
+  .gallery-loading {
+    position: absolute; inset-inline: 0; translate: 0 -50%;
+    display: grid; place-items: center; color: var(--accent);
+  }
+  .gallery-loading span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .card-gallery { display: grid; list-style: none; margin: 0; padding-block: 0 19px; overflow-anchor: none; }
+  .card-gallery[aria-busy="true"] { visibility: hidden; }
+  .card-gallery li { min-width: 0; min-height: 0; }
+  .card-tile {
+    display: flex; width: 100%; min-width: 0; height: 100%; flex-direction: column; padding: 0;
+    border: 0; border-radius: 7px; background: transparent; color: var(--ink); text-align: left;
+  }
+  .card-face {
+    position: relative; isolation: isolate; overflow: clip;
+    flex: none; aspect-ratio: 5 / 7; width: 100%; border-radius: 7px;
+    display: grid; place-items: center; background: #ecf0f5;
+  }
+  /* Paint the frame above the fading artwork so their edges don't overlap during the morph. */
+  .card-face::after {
+    content: ''; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+    border: 1px solid #e0e5eb; border-radius: inherit; transition: border-color 140ms ease;
+  }
+  .card-tile.unowned .card-face { --card-thumbnail-opacity: .5; }
+  .card-face > :global(.art-box) { overflow: visible; opacity: var(--card-detail-origin-opacity, var(--card-thumbnail-opacity, 1)); }
+  .card-tile:hover .card-face::after { border-color: #8f9ed5; }
+  .card-tile:hover .card-name { color: var(--accent); }
+  .card-caption {
+    flex: none; block-size: var(--caption-height); display: grid; align-content: start;
+    grid-template: auto 14px / minmax(0, 1fr) fit-content(48%);
+    width: 100%; gap: 4px 6px; padding: 7px 1px 0;
+  }
+  .card-caption.with-printing { grid-template-rows: auto 14px 14px; }
+  .printing-name {
+    grid-area: 2 / 1; color: var(--accent); font-size: 11px; font-weight: 700;
+    line-height: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .with-printing .card-meta { grid-row: 3; }
+  .with-printing .card-quantity { grid-row: 1 / span 3; }
+  .card-name {
+    grid-area: 1 / 1; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; align-self: start;
+    font-size: 13px; font-weight: 660; line-height: 1.35; overflow: hidden; overflow-wrap: anywhere;
+  }
+  .card-meta {
+    grid-area: 2 / 1; display: flex; align-items: center; gap: 6px; color: var(--muted);
+    font-size: 11px; font-variant-numeric: tabular-nums; line-height: 14px; overflow: hidden; white-space: nowrap;
+  }
+  .card-quantity {
+    grid-area: 1 / 2 / span 2; align-self: center; text-align: right; color: var(--accent);
+    font-size: 1.75rem; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+  }
+  .card-tile.unowned .card-quantity { color: var(--muted); }
+  .card-quantity.unknown { color: var(--muted); font-size: 11px; }
+  .meta-rule { flex: none; width: 1px; height: 9px; background: #bec7d4; }
+  .relation-badge { flex: none; display: inline-block; border-radius: 4px; padding: 2px 5px; background: var(--wash); color: var(--accent); font-size: 11px; font-weight: 650; line-height: 16px; }
+  .card-tile .relation-badge { margin-top: 4px; }
+
+  @container collection (max-width: 540px) {
+    .explorer-controls { --inset: 13px; }
+    .facet-row { grid-template-columns: 76px minmax(0, 1fr); }
+    .facet-heading, .facet-row > .facet-options { padding-inline: 8px; }
+  }
+  @media (pointer: coarse) {
+    .facet-choice, .pack-disclosure { min-height: 44px; }
+    .card-sort { --select-height: 44px; }
+    .facet-heading { padding-block-start: 20px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .collection-tools.docked { transform: none; }
+    .filter-collapse { transition: none; }
+    .gallery-loading :global(.spin) { animation: none; }
+  }
+</style>

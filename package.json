@@ -1,0 +1,50 @@
+{
+  "name": "di-ddak",
+  "productName": "디딱",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Digimon Alysion collection scanner",
+  "type": "module",
+  "main": "electron/main.mjs",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "scripts": {
+    "dev": "npm run build && electron .",
+    "start": "electron .",
+    "web": "vite build --mode local-web && node scripts/serve-web.mjs",
+    "web:dev": "vite",
+    "web:preview": "vite preview",
+    "build": "vite build",
+    "desktop:package": "node node_modules/electron/install.js && npm run build && electron-builder --config electron-builder.cjs --publish never",
+    "build:public": "vite build --mode public --outDir dist-public",
+    "preview:public": "npm run build:public && node scripts/stage-downloads.mjs dist-public/downloads && vite preview --outDir dist-public --host 127.0.0.1 --port 4174 --strictPort",
+    "check": "svelte-check --tsconfig ./tsconfig.json"
+  },
+  "dependencies": {
+    "@openai/codex": "0.166.0",
+    "cheerio": "1.2.0",
+    "sharp": "0.35.6"
+  },
+  "devDependencies": {
+    "@esotericsoftware/spine-core": "4.1.56",
+    "@fontsource-variable/dm-sans": "^5.3.0",
+    "@lucide/svelte": "^1.84.0",
+    "@sveltejs/vite-plugin-svelte": "7.3.2",
+    "@types/w3c-web-usb": "1.0.14",
+    "@yume-chan/adb": "2.6.4",
+    "@yume-chan/adb-credential-web": "2.1.0",
+    "@yume-chan/adb-daemon-webusb": "2.3.2",
+    "@yume-chan/stream-extra": "2.6.1",
+    "canvaskit-wasm": "0.40.0",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0",
+    "svelte": "5.59.2",
+    "svelte-check": "4.7.9",
+    "typescript": "5.9.3",
+    "vite": "8.4.0"
+  },
+  "optionalDependencies": {
+    "@img/sharp-wasm32": "0.35.6"
+  }
+}

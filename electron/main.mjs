@@ -1,0 +1,388 @@
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import sharp from 'sharp';
+import { connect, devices } from './adb.mjs';
+import { isCardSource } from '../shared/card-sources.mjs';
+import { reviewedPrinting } from '../shared/card-printings.mjs';
+import { CARD_ID, fetchCatalog, parseSupplement } from './catalog.mjs';
+import { CARDS, COLORS, CRAFT, META, RELEASE, products, fetchDeckFeed } from './deck-feed.mjs';
+import { adviceCandidates, makePlans } from './deck-plan.mjs';
+import { withMasterDecks } from '../shared/master-decks.mjs';
+import { runDeviceScan } from './device-scan.mjs';
+import { personalArt } from './personal-art.mjs';
+import { catalogArt } from './catalog-art.mjs';
+import { savedPrintings } from './card-printing-evidence.mjs';
+import { analyzeSavedList, awaitingReview, listEvidence } from './recovery.mjs';
+import { recoverPriorIdentities } from './prior-observations.mjs';
+import { MOSAIC_LAYOUT_VERSION, stitchAndAnalyze } from './mosaic.mjs';
+import { CodexConnection, askCodex } from './codex.mjs';
+import { run as processRun, tesseractPath } from './process.mjs';
+import { analyze, confirmSavedList, importDetails } from './scanner.mjs';
+import { learnSavedRun, referenceIndex, saveReferences, thumbnailEvidence } from './thumbnails.mjs';
+import { collection, csv, latestRun, newRun, readJson, resetRuns, writeJson } from './storage.mjs';
+
+app.setName('디딱');
+const root = app.getPath('userData');
+const pictures = personalArt(root);
+const scans = join(root, 'scans');
+const deckCache = join(root, 'deck-data.json');
+const deckSnapshot = fileURLToPath(new URL('../data/decks.json', import.meta.url));
+const thumbnailCache = join(root, 'thumbnails.json');
+let window;
+let active;
+let finishing;
+let resettingScan = false;
+let writingReview = false;
+let current;
+let official;
+let supplemental;
+let catalogJob;
+let deckFeed;
+let feedJob;
+let adviceJob;
+const codex = new CodexConnection(root, (url) => shell.openExternal(url), (status) => {
+  if (window && !window.isDestroyed()) window.webContents.send('codex-changed', status);
+});
+
+const catalog = () => ({
+  updatedAt: official.updatedAt,
+  officialCount: official.cards.length,
+  cards: [...new Map([...supplemental, ...official.cards].map((card) => [card.id, card])).values()]
+});
+const catalogInfo = () => {
+  const { cards, updatedAt, officialCount } = catalog();
+  return { count: cards.length, updatedAt, officialCount, dropRates: official.dropRates };
+};
+const result = () => {
+  if (!current) return null;
+  const { folder, ...data } = current;
+  const warning = data.warning || (!data.captureComplete && '저장된 스캔이 중간에 끝났습니다. 일부 카드가 빠졌을 수 있습니다.') || null;
+  return { ...data, warning, cards: collection(current, catalog()) };
+};
+
+function handle(name, callback) {
+  ipcMain.handle(name, (event, ...args) => {
+    if (event.sender !== window?.webContents || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('창을 확인할 수 없습니다.');
+    }
+    return callback(...args);
+  });
+}
+
+function idle() {
+  if (active) throw new Error('진행 중인 스캔을 먼저 완료해 주세요.');
+  if (resettingScan) throw new Error('스캔 데이터를 초기화하고 있습니다.');
+  if (writingReview) throw new Error('검토 내용을 저장하고 있습니다.');
+}
+
+async function refreshCatalog() {
+  if (!catalogJob) {
+    catalogJob = fetchCatalog().then(async (fetched) => {
+      await writeJson(join(root, 'official.json'), fetched);
+      official = fetched;
+    }).finally(() => { catalogJob = null; });
+  }
+  await catalogJob;
+  return catalogInfo();
+}
+
+async function job(mode, action, retry = false) {
+  idle();
+  const controller = new AbortController();
+  active = controller;
+  let finish;
+  finishing = new Promise((resolve) => { finish = resolve; });
+  let session;
+  try {
+    const ocr = await tesseractPath();
+    await processRun(ocr, ['--version']);
+    const languages = await processRun(ocr, ['--list-langs']);
+    if (!languages.stdout.toString().split(/\r?\n/).includes('eng')) {
+      throw new Error('Tesseract의 영어 인식 데이터(eng)를 설치해 주세요.');
+    }
+    session = retry ? current : await newRun(scans, mode);
+    const progress = (label, detail) => {
+      if (!window?.isDestroyed()) window?.webContents.send('progress', { label, detail });
+    };
+    await action(session, ocr, controller.signal, progress);
+  } catch (error) {
+    if (!session?.items.length && !session?.captureFrames?.length) throw error;
+    session.warning = controller.signal.aborted ? '작업을 중지했습니다. 저장된 이미지는 다시 분석할 수 있습니다.' : error.message;
+  } finally {
+    try {
+      if (session) {
+        await writeJson(join(session.folder, 'manifest.json'), session);
+        if (session.items.length || session.captureComplete || session.captureFrames?.length) current = session;
+      }
+    } finally {
+      active = null;
+      finish();
+    }
+  }
+  return result();
+}
+
+function createWindow() {
+  window = new BrowserWindow({
+    title: '디딱', width: 1320, height: 880, minWidth: 800, minHeight: 630,
+    show: false,
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 19 } }
+      : { titleBarStyle: 'hidden', titleBarOverlay: { color: '#192137', symbolColor: '#ebeff9', height: 52 } }),
+    backgroundColor: '#f4f5f8',
+    webPreferences: {
+      preload: fileURLToPath(new URL('./preload.cjs', import.meta.url)),
+      contextIsolation: true, nodeIntegration: false, sandbox: true
+    }
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', (event) => event.preventDefault());
+  window.once('ready-to-show', () => window.show());
+  window.on('closed', () => { window = undefined; });
+  return window.loadFile(fileURLToPath(new URL('../dist/index.html', import.meta.url)));
+}
+
+handle('initial', () => ({ catalog: catalogInfo(), result: result() }));
+handle('reset-scan', async (id) => {
+  idle();
+  if (!current || current.id !== id) throw new Error('스캔 결과가 변경되었습니다. 현재 결과를 확인해 주세요.');
+  resettingScan = true;
+  try {
+    await resetRuns(scans, current.id);
+    current = null;
+    adviceJob?.abort();
+  } finally {
+    resettingScan = false;
+  }
+});
+
+function getDecks(color) {
+  if (color !== '' && !COLORS.includes(color)) throw new Error('카드 색상을 확인해 주세요.');
+  const collectionSnapshot = current ? collection(current, catalog()) : [];
+  return {
+    scanId: current?.id ?? null,
+    incomplete: Boolean(current && (!current.captureComplete
+      || current.items.some((item) => !item.excluded && (item.reason || !item.analyzed)))),
+    publishedAt: deckFeed.publishedAt, fetchedAt: deckFeed.fetchedAt,
+    decks: makePlans(deckFeed, catalog().cards, collectionSnapshot, color),
+    sources: { meta: META, cards: CARDS, crafting: CRAFT, official: RELEASE }
+  };
+}
+
+handle('decks', (color) => getDecks(color));
+handle('refresh-decks', async () => {
+  if (!feedJob) {
+    feedJob = fetchDeckFeed().then(async (feed) => {
+      await writeJson(deckCache, feed);
+      deckFeed = withMasterDecks(feed);
+      if (!official.updatedAt || official.updatedAt < feed.official.updatedAt) official = feed.official;
+    }).finally(() => { feedJob = null; });
+  }
+  await feedJob;
+});
+handle('open-deck-source', async (url) => {
+  const allowed = new Set([META, CARDS, CRAFT, RELEASE,
+    ...deckFeed.decks.flatMap((deck) => [deck.url, deck.guide, deck.masterUrl]),
+    ...Object.values(products).map((product) => product.url),
+    ...Object.values(deckFeed.structures).map((deck) => deck.url)
+  ]);
+  if (typeof url !== 'string' || (!allowed.has(url) && !isCardSource(url))) throw new Error('열 수 없는 자료입니다.');
+  await shell.openExternal(url);
+});
+handle('codex-status', () => codex.status());
+handle('codex-login', () => codex.login());
+handle('codex-cancel-login', () => codex.cancelLogin());
+handle('codex-logout', async () => {
+  adviceJob?.abort();
+  return codex.logout();
+});
+handle('codex-stop', () => adviceJob?.abort());
+handle('codex-advice', async (color) => {
+  if (adviceJob) throw new Error('다른 Codex 분석이 진행 중입니다.');
+  const scan = current;
+  const source = deckFeed;
+  const snapshot = getDecks(color);
+  if (!scan || !collection(scan, catalog()).length) {
+    throw new Error('확인된 보유 카드가 필요합니다.');
+  }
+  if (!snapshot.decks.length) throw new Error('선택한 색상의 추천 후보가 없습니다.');
+  const controller = new AbortController();
+  adviceJob = controller;
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]);
+  try {
+    const candidates = adviceCandidates(snapshot.decks);
+    const recommendations = await askCodex(codex, candidates, signal);
+    if (scan !== current || source !== deckFeed || signal.aborted) throw new Error('카드풀이 변경됐거나 분석이 중지되었습니다.');
+    return recommendations;
+  } finally {
+    adviceJob = null;
+  }
+});
+handle('devices', devices);
+handle('saved-card-art', ids => pictures.saved(ids));
+handle('saved-card-effects', pictures.savedEffects);
+handle('launch', async (serial) => {
+  idle();
+  await (await connect(serial)).launch();
+});
+handle('refresh-catalog', refreshCatalog);
+handle('import-catalog', async () => {
+  const { filePaths } = await dialog.showOpenDialog(window, {
+    title: '카드 카탈로그 JSON 가져오기', properties: ['openFile'],
+    filters: [{ name: 'JSON', extensions: ['json'] }]
+  });
+  if (!filePaths[0]) return null;
+  const cards = parseSupplement(JSON.parse(await readFile(filePaths[0], 'utf8')));
+  const next = [...new Map([...supplemental, ...cards].map((card) => [card.id, card])).values()];
+  await writeJson(join(root, 'supplement.json'), next);
+  supplemental = next;
+  return catalogInfo();
+});
+handle('scan', (serial, confirmDetails) => job('device', async (session, ocr, signal, progress) => {
+  const previous = await latestRun(scans, { before: session.id, completeDevice: true }).catch(() => null);
+  await runDeviceScan({ session, serial, ocr, signal, progress, previous, catalog: catalog().cards, thumbnailCache, confirmDetails });
+}));
+handle('import-images', async () => {
+  idle();
+  const { filePaths } = await dialog.showOpenDialog(window, {
+    title: '알리시온 카드 상세 PNG 선택', properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'PNG', extensions: ['png'] }]
+  });
+  if (!filePaths.length) return null;
+  if (filePaths.length > 2000) throw new Error('한 번에 최대 2,000장을 선택할 수 있습니다.');
+  return job('import', (session, ocr, signal, progress) => importDetails(session, filePaths, ocr, signal, progress));
+});
+handle('retry', async () => {
+  if (!current || (!current.captureFrames?.length
+      && !current.items.some((item) => awaitingReview(item) && (listEvidence(item) || item.detail)))) return result();
+  return job(current.mode, async (session, ocr, signal, progress) => {
+    await analyze(session, ocr, signal, progress);
+    const references = referenceIndex(await readJson(thumbnailCache, null).catch(() => null));
+    await learnSavedRun(references, session, signal);
+    const options = { references, cards: new Map(catalog().cards.map((card) => [card.id, card])), art: await catalogArt() };
+    if (session.mode === 'device' && session.pages) {
+      if (!session.stitched || session.mosaicLayoutVersion !== MOSAIC_LAYOUT_VERSION
+          || session.items.some((item) => !item.excluded && !item.analyzed && !item.detail)) {
+        await stitchAndAnalyze(session, ocr, signal, progress, options);
+      }
+      await analyzeSavedList(session, ocr, signal, progress, options);
+      const previous = await latestRun(scans, { before: session.id, completeDevice: true }).catch(() => null);
+      await recoverPriorIdentities(session, previous, signal, options);
+    }
+    if (session.captureComplete) session.warning = null;
+  }, true);
+});
+handle('confirm-saved-list', async (serial) => {
+  if (!current?.captureComplete || current.mode !== 'device') {
+    throw new Error('완료된 Android 목록을 먼저 스캔해 주세요.');
+  }
+  return job(current.mode, async (session, ocr, signal, progress) => {
+    await confirmSavedList(session, await connect(serial), ocr, signal, progress);
+    session.warning = null;
+  }, true);
+});
+handle('cancel', () => active?.abort(new Error('작업을 중지했습니다.')));
+handle('identify-printings', (scanId, cardId) => {
+  if (!current || current.id !== scanId || typeof cardId !== 'string' || !CARD_ID.test(cardId)) return {};
+  return savedPrintings(current, cardId);
+});
+handle('evidence', async (index) => {
+  const item = current?.items.find((entry) => entry.index === index);
+  const file = item?.detail || item?.list;
+  if (!file || !/^(?:detail|list)\/\d{4,}\.png$/.test(file)) return null;
+  const path = join(current.folder, file);
+  const crop = item.detail ? null : await thumbnailEvidence(path, item).catch(() => null);
+  const image = crop ?? await sharp(path).resize({ width: 1160, withoutEnlargement: true }).png().toBuffer();
+  return { url: `data:image/png;base64,${image.toString('base64')}`,
+    x: item.detail || crop ? null : item.x ?? null, y: item.detail || crop ? null : item.y ?? null };
+});
+handle('review', async (index, update) => {
+  idle();
+  const item = current?.items.find((entry) => entry.index === index);
+  if (!item) throw new Error('저장된 카드 항목을 찾지 못했습니다.');
+  const id = typeof update?.id === 'string' ? update.id.trim().toUpperCase() : '';
+  const quantity = update?.quantity;
+  const excluded = update?.excluded === true;
+  if (!excluded && (!CARD_ID.test(id) || !Number.isInteger(quantity) || quantity < 0 || quantity > 9999)) {
+    throw new Error('카드 번호와 0~9,999 사이의 보유 수량을 입력해 주세요.');
+  }
+  const items = current.items.map((entry) => entry === item
+    ? { ...entry, ...(excluded ? {} : { id, quantity, reason: '', reviewed: true,
+      printingId: reviewedPrinting(entry, id, update?.printingId) }), excluded, analyzed: true }
+    : entry);
+  const revised = { ...current, items };
+  writingReview = true;
+  try {
+    await writeJson(join(revised.folder, 'manifest.json'), revised);
+    current = revised;
+  } finally {
+    writingReview = false;
+  }
+  if (!excluded && item.id && item.id !== id) {
+    try {
+      const references = referenceIndex(await readJson(thumbnailCache, null));
+      if (references.some((entry) => entry.id === item.id)) {
+        await writeJson(thumbnailCache, saveReferences(references.filter((entry) => entry.id !== item.id)));
+      }
+    } catch (error) {
+      console.warn('썸네일 갱신 실패:', error.message);
+    }
+  }
+  return result();
+});
+handle('open-stitched', async () => {
+  if (current?.stitched !== 'collection.png') throw new Error('저장된 통 이미지가 없습니다.');
+  const error = await shell.openPath(join(current.folder, 'collection.png'));
+  if (error) throw new Error(error);
+});
+handle('open-captures', async () => {
+  const error = await shell.openPath(current?.folder ?? scans);
+  if (error) throw new Error(error);
+});
+handle('export', async (format) => {
+  if (!current || !['csv', 'json'].includes(format)) return false;
+  const snapshot = result();
+  const { canceled, filePath } = await dialog.showSaveDialog(window, {
+    title: '보유 카드 내보내기',
+    defaultPath: `alysion-${snapshot.createdAt.slice(0, 10)}.${format}`,
+    filters: [{ name: format.toUpperCase(), extensions: [format] }]
+  });
+  if (canceled || !filePath) return false;
+  await writeFile(filePath, format === 'csv' ? csv(snapshot.cards) : JSON.stringify(snapshot, null, 2));
+  return true;
+});
+
+function showStartupError(error) {
+  console.error('디딱 실행 실패:', error);
+  dialog.showErrorBox('디딱 실행 실패', error.message);
+  app.exit(1);
+}
+
+// Electron emits ready after the ESM entry point finishes evaluating.
+app.whenReady().then(async () => {
+  await mkdir(scans, { recursive: true });
+  official = await readJson(join(root, 'official.json'), { updatedAt: null, cards: [] });
+  supplemental = await readJson(join(root, 'supplement.json'), []);
+  current = await latestRun(scans);
+  const storedDeckFeed = await readJson(deckCache, null).catch(() => null);
+  deckFeed = withMasterDecks(storedDeckFeed?.official && Array.isArray(storedDeckFeed.decks) && storedDeckFeed.cards && storedDeckFeed.structures
+    ? storedDeckFeed : await readJson(deckSnapshot, null));
+  if (deckFeed.official && (!official.cards.length || !Array.isArray(official.cards[0].packs)
+      || official.updatedAt < deckFeed.official.updatedAt)) official = deckFeed.official;
+  await createWindow();
+  app.on('activate', () => {
+    if (!window) void createWindow().catch(showStartupError);
+  });
+}).catch(showStartupError);
+
+app.on('before-quit', (event) => {
+  adviceJob?.abort();
+  codex.stopServer();
+  if (!active) return;
+  event.preventDefault();
+  active.abort(new Error('앱을 종료했습니다.'));
+  void finishing.then(() => app.quit());
+});
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

@@ -1,0 +1,174 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { after, before, test } from 'node:test';
+import { createServer } from 'vite';
+
+let vite, faces, component, layoutEffect, localization, render;
+before(async () => {
+  vite = await createServer({ server: { middlewareMode: true, hmr: false }, logLevel: 'error' });
+  ({ render } = await vite.ssrLoadModule('svelte/server'));
+  faces = await vite.ssrLoadModule('/src/lib/game-faces.ts');
+  ({ default: component } = await vite.ssrLoadModule('/src/components/GameCardFace.svelte'));
+  ({ layoutEffect } = await vite.ssrLoadModule('/src/lib/game-effect-layout.ts'));
+  localization = await vite.ssrLoadModule('/src/lib/game-card-localization.ts');
+});
+after(() => vite?.close());
+
+test('live card face renders Korean text, source art, and the printing’s effect symbol', async () => {
+  for (const [id, name, caption] of [
+    ['151001', '토코몬', '진화원효과'], ['151009', '릴리몬', '진화원효과'],
+    ['151010', '혼도우 카나타', 'Security Effect'], ['151020', '증식하는 절망', 'Security Effect']
+  ]) {
+    const face = await faces.loadPrintingFace(faces.printingFace({ id }));
+    const html = render(component, { props: { face, assetUrl: faces.gameFaceAsset } }).body;
+    assert.match(html, /<image\b/);
+    assert.match(html, new RegExp('<text[^>]*>' + name + '</text>'));
+    assert.match(html, new RegExp('<text[^>]*>' + caption + '</text>'));
+    assert.match(html, /<tspan\b/);
+  }
+});
+
+test('every reconstructed printing resolves its sources and fits its complete rule text', async () => {
+  const registry = JSON.parse(await readFile(new URL('../../data/game-card-display/printings.json', import.meta.url), 'utf8'));
+  const visible = text => text.replace(/[\s\u200b]/gu, '');
+  for (const [id, entries] of Object.entries(registry)) {
+    for (const entry of entries) {
+      const texts = localization.gameCardTexts(id, entry.id);
+      assert.deepEqual(Object.keys(texts), Object.keys(localization.cardLanguages), entry.id);
+      const printing = faces.printingFace(entry);
+      if (entry.faceReference) assert.deepEqual(printing, faces.printingFace({ id: entry.faceReference }));
+      if (!printing) continue;
+      const face = await faces.loadPrintingFace(printing);
+      for (const src of [face.art, ...face.symbols.map(s => s.src), face.portrait?.src].filter(Boolean)) {
+        assert(faces.gameFaceAsset(src), entry.id + ' missing ' + src);
+      }
+      for (const [language, text] of Object.entries(texts)) {
+        const label = entry.id + ' ' + language;
+        const localized = faces.localizeGameFace(face, text, language);
+        if (language === 'ko') assert.deepEqual(localized, face, label);
+        assert.equal(localized.labels.find(label => label.key === 'rolename')?.text, text.name, label);
+        for (const symbol of localized.symbols) assert(faces.gameFaceAsset(symbol.src), label + ' missing ' + symbol.src);
+        for (const [kind, runs] of Object.entries(text.rules)) {
+          assert.deepEqual(localized.rules.find(rule => rule.kind === kind)?.runs, runs, label + ' ' + kind);
+        }
+        for (const rule of localized.rules) {
+          const { badges, lines, size } = layoutEffect(rule, language);
+          const before = rule.runs.map(run => run.text).join('');
+          const after = lines.flatMap(line => line.spans.map(span => span.text)).join('');
+          assert.equal(visible(after), visible(before), label);
+          const badgeRows = [...new Set(badges.map(badge => badge.y))];
+          for (const [row, y] of badgeRows.entries()) {
+            const nextY = badgeRows[row + 1];
+            const bottom = Math.max(...badges.filter(badge => badge.y === y).map(badge => y + badge.h));
+            assert(bottom <= rule.y + rule.h + .01, label);
+            if (nextY !== undefined) assert(nextY - bottom >= size * .075, label + ' effect badge spacing');
+          }
+          for (const { spans, baseline } of lines) {
+            assert(baseline <= rule.y + rule.h + .01, label);
+            for (const span of spans) {
+              if (span.text.trimEnd() === span.text) assert(span.x + span.width <= rule.x + rule.w + .1, label);
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+test('detail uses bundled game effects and the same catalog is searchable in other languages', async () => {
+  const { default: detail } = await vite.ssrLoadModule('/src/CollectionCardDetail.svelte');
+  const { buildCollectionSearch, emptyCollectionFilters, enrichCollection, filterCollection } =
+    await vite.ssrLoadModule('/src/lib/collection-catalog.ts');
+  const collection = enrichCollection([], 'none');
+  const card = collection.find(card => card.id === 'BD1-010');
+  const html = render(detail, { props: { card, quantity: '보유 여부 미확인', onClose() {} } }).body;
+  assert.match(html, /알리시온 게임 데이터/);
+  assert.match(html, /이 카드를 코스트를 지불하지 않고 등장시킨다\./);
+  const effectPane = html.slice(html.indexOf('aria-label="카드 효과"'));
+  assert.match(effectPane, /<span[^>]*data-effect-mark="000001"[^>]*>/);
+  assert.match(effectPane, /fill="var\(--effect-chip-fill\)"/);
+  assert.doesNotMatch(effectPane, /<linearGradient\b/);
+  assert.match(effectPane, /<\/svg>시큐리티/);
+  assert.doesNotMatch(html, /Alysion GG|디딱 번역/);
+  for (const language of Object.keys(localization.cardLanguages)) {
+    assert.match(html, new RegExp(`<button[^>]*lang="${language}"[^>]*aria-pressed="${language === 'ko'}"`));
+  }
+  const withImport = render(detail, { props: {
+    card, quantity: '보유 여부 미확인', onClose() {}, gameEffects: [{ label: '게임 파일', text: '휴대폰에서 가져온 문구' }]
+  } }).body;
+  assert.match(withImport, /이 카드를 코스트를 지불하지 않고 등장시킨다\./);
+  assert.doesNotMatch(withImport, /휴대폰에서 가져온 문구/);
+
+  const face = await faces.loadPrintingFace(faces.printingFace({ id: '151010' }));
+  const text = localization.gameCardTexts(card.id).en;
+  const english = render(component, {
+    props: { face: faces.localizeGameFace(face, text, 'en'), language: 'en', assetUrl: faces.gameFaceAsset }
+  }).body;
+  assert.match(english, /lang="en"/);
+  assert.match(english, /stop-color="#243072"/);
+  assert.match(english, />Kanata Hondo<\/text>/);
+  assert.match(english.replace(/<[^>]*>/gu, '').replace(/\s+/gu, ' '), /Play this card without paying the cost\./);
+
+  const search = buildCollectionSearch(collection);
+  for (const [query, id] of [
+    ['Kanata Hondo', 'BD1-010'], ['本堂カナタ', 'BD1-010'], ['本堂彼方', 'BD1-010'],
+    ['自分のメインフェイズ開始時', 'BD1-010'], ['我方的主要阶段开始时', 'BD1-010'],
+    ['코스트를 지불하지 않고 등장시킨다', 'BD1-010']
+  ]) {
+    const matches = filterCollection(collection, { ...emptyCollectionFilters(), query }, 'relevance', undefined, search);
+    assert(matches.some(card => card.id === id), query);
+  }
+  const agumon = localization.gameCardTexts('BT1-010').ko;
+  assert.deepEqual(localization.gameRuleSections(agumon, 'ko').map(section => section.label), ['카드 효과']);
+  assert.equal(localization.gameCardTexts('P-012').ja.name, '八神太一（デジモンアドベンチャー Vテイマー01）');
+  assert.equal(localization.gameCardTexts('BT1-106').en.name, 'Symphony No. 1 <Polyphony>');
+});
+
+test('detail foil follows the selected printing and its original art and frame materials', async () => {
+  const { printingLayers } = await vite.ssrLoadModule('/src/lib/game-foil.ts');
+  const stack = ['art', 'underlay', 'frame'];
+  assert.equal(printingLayers('151001', stack), undefined);
+  assert.equal(printingLayers('unknown', stack), undefined);
+  assert.deepEqual(printingLayers('151002', stack).map(l => l.finish?.material),
+    [undefined, undefined, 'card_R_frame_mat']);
+  const foil = printingLayers('15100201', stack);
+  assert.deepEqual(foil.map(l => l.finish?.material),
+    ['card_R_inside_mat', undefined, 'card_R_frame_mat']);
+  assert.deepEqual(printingLayers('11511401', stack).map(l => l.finish?.material),
+    ['card_SEC_inside_mat', undefined, 'card_SEC_P_frame_mat']);
+
+  const face = await faces.loadPrintingFace(faces.printingFace({ id: '15100201' }));
+  const thumbnail = render(component, {
+    props: { face, assetUrl: faces.gameFaceAsset, foilPrintingId: '15100201', thumbnail: true }
+  }).body;
+  assert.match(thumbnail, /<image\b/);
+  assert.doesNotMatch(thumbnail, /<canvas\b|<foreignObject\b/);
+});
+
+test('detail places languages and printings in the keyboard-accessible details pane', async () => {
+  const { default: detail } = await vite.ssrLoadModule('/src/CollectionCardDetail.svelte');
+  const { printingLayers } = await vite.ssrLoadModule('/src/lib/game-foil.ts');
+  const card = { id: 'BD1-002', name: '젬몬', colors: [], traits: [], packs: [], quantity: null };
+  const html = render(detail, { props: { card, quantity: '보유 여부 미확인', onClose() {} } }).body;
+  const body = html.indexOf('class="detail-body');
+  const languages = html.indexOf('class="card-languages');
+  const picker = html.indexOf('class="printing-picker');
+  assert(body >= 0 && body < languages && languages < picker && picker < html.indexOf('class="detail-badges'));
+  assert.match(html, /<div class="detail-body[^"]*" role="region" aria-label="카드 상세 정보" tabindex="0"/);
+  assert.match(html, /<section class="effects[^"]*" aria-label="카드 효과">/);
+  assert.match(html, /프리미엄 패러렐/);
+  const basePrinting = html.match(/<button[^>]*aria-label="일반판 · 보유 수량 미확인"[^>]*>([\s\S]*?)<\/button>/)?.[1];
+  assert.match(basePrinting ?? '', /<span class="printing-label[^"]*"[^>]*>일반판<\/span><\/span>/);
+  assert.match(html, /<li class="badge[^"]*"[^>]*>R<\/li>/);
+  const { cardPrintings } = await vite.ssrLoadModule('/shared/card-printings.mjs');
+  for (const [number, id, label] of [
+    ['BT1-114', '11511401', '샤인+'], ['BT1-114', '181114', '패러렐'],
+    ['BT1-084', '181084', '디럭스 패러렐'], ['BD1-002', '15100201', '샤인']
+  ]) assert.equal(cardPrintings(number, { gameLabels: true }).find(p => p.id === id).label, label);
+  for (const id of ['180102', '180106', '180202', '180207', '180303', '180307', '180403', '180406']) {
+    const [art, frame] = printingLayers(id, ['art', 'frame']);
+    assert(art.movie?.includes('.webm'), id);
+    assert.equal(frame.movie, undefined);
+  }
+  assert.equal(printingLayers('11511401', ['art'])[0].movie, undefined);
+});

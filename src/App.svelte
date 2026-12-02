@@ -1,0 +1,861 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
+  import {
+    ArrowUpRight, Camera, Check, CircleAlert, CircleQuestionMark, ClipboardCheck, Database,
+    Layers2, Maximize2, Minimize2, PanelLeft, Play, Plug, RefreshCw, ScanLine, Smartphone, Trash2, X
+  } from '@lucide/svelte';
+  import CodexIcon from './components/CodexIcon.svelte';
+  import CollectionExplorer from './CollectionExplorer.svelte';
+  import CollectionScope from './CollectionScope.svelte';
+  import DeckWorkspace from './DeckWorkspace.svelte';
+  import DesktopDownload from './DesktopDownload.svelte';
+  import Select from './Select.svelte';
+  import WorkspaceHeader from './WorkspaceHeader.svelte';
+  import { canonicalCardId } from '../shared/card-data.mjs';
+  import { cardPrintings } from '../shared/card-printings.mjs';
+  import { enrichCollection, type ScanCoverage, type Scope } from './lib/collection-catalog';
+  import type { Catalog, CodexStatus, Device, Evidence, Item, Progress, Scan } from './model';
+
+  const api = window.scanner;
+  const number = new Intl.NumberFormat('ko-KR');
+  const date = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'short', timeStyle: 'short' });
+  const localWeb = import.meta.env.MODE !== 'public' && api.platform === 'local-web';
+  const desktop = import.meta.env.MODE !== 'public' && !localWeb && api.platform !== 'web';
+  const usb = api.webUsb;
+  const canUseDevice = desktop || localWeb || Boolean(usb?.supported);
+  const sidebarPreference = 'di-ddak-collection-sidebar-collapsed';
+
+  let page = $state<'collection' | 'decks'>('collection');
+  let animatePageChange = $state(false);
+  let workspaceExpanded = $state(false);
+  let widthTooltipDismissed = $state(false);
+  let sidebarCollapsed = $state(readSidebarCollapsed());
+  const workspaceWidthHint = $derived(workspaceExpanded ? '축소' : '확대');
+  let galleryLayoutWidth = $state(0);
+  let headerHeight = $state(52);
+  const splitWorkspace = new MediaQuery('(min-width: 720px)');
+  let compactScrollViewport = $state<HTMLDivElement>();
+  let contentScrollViewport = $state<HTMLDivElement>();
+  const scrollViewport = $derived(splitWorkspace.current ? contentScrollViewport : compactScrollViewport);
+  let scope = $state<Scope>('all');
+  let scopeDocked = $state(false);
+  const sidebarToggleLabel = $derived(sidebarCollapsed ? '왼쪽 패널 펼치기' : '왼쪽 패널 접기');
+  let codex = $state<CodexStatus>({ status: 'unknown', message: '' });
+  let accountOpen = $state(false);
+  let accountBusy = $state(false);
+  let devices: Device[] = $state([]);
+  let serial = $state('');
+  let result = $state<Scan | null>(null);
+  let catalog: Catalog = $state({ count: 0, officialCount: 0, updatedAt: null });
+  let progress: Progress | null = $state(null);
+  let busy = $state(false);
+  let initializing = $state(true);
+  let resettingScan = $state(false);
+  let resetScanDialog = $state<HTMLDialogElement>();
+  let resetScanError = $state('');
+  let confirmDetails = $state(false);
+  let stopping = $state(false);
+  let readingDevices = $state(false);
+  let deviceRead = 0;
+  let usbAttempt = 0;
+  let connectingUsb = $state(false);
+  let savedFrames = $state(false);
+  let savedDraft = $state(false);
+  let launching = $state(false);
+  let readingCatalog = $state(false);
+  let error = $state('');
+  let feedback = $state('');
+  let summaryHeading = $state<HTMLHeadingElement>();
+  let scanHeading = $state<HTMLHeadingElement>();
+  let scanHelpDialog = $state<HTMLDialogElement>();
+  let reviewDialog = $state<HTMLDialogElement>();
+  let reviewClose = $state<HTMLButtonElement>();
+  let reviewHeading = $state<HTMLHeadingElement>();
+  let reviewOpen = $state(false);
+  let selected: Item | null = $state(null);
+  let evidence: Evidence | null = $state(null);
+  let readingEvidence = $state(false);
+  let evidenceRequest = 0;
+  let reviewId = $state('');
+  let reviewCardId = $state('');
+  let reviewPrinting = $state('');
+  let reviewQuantity: number | undefined = $state(undefined);
+  let savingReview = $state(false);
+  let allEvidence = $state(false);
+
+  const usbEmpty = $derived(Boolean(usb?.supported) && devices.length === 0);
+  const deviceOptions = $derived(devices.map(entry => ({
+    value: entry.serial,
+    label: entry.model + (entry.status === 'available' ? ' · 연결 가능' :
+      entry.status === 'unauthorized' ? ' · 승인 대기' : entry.status === 'device' ? '' : ' · ' + entry.status)
+  })));
+  const device = $derived(devices.find((entry) => entry.serial === serial));
+  const ready = $derived(device?.status === 'device');
+  const reviewBusy = $derived(busy || savingReview || readingCatalog || resettingScan);
+  const hasScanData = $derived(Boolean(result || savedDraft));
+  const cards = $derived(result?.cards ?? []);
+  const total = $derived(cards.reduce((sum, card) => sum + card.quantity, 0));
+  const pending = $derived((result?.items ?? []).filter((item) =>
+    !item.excluded && (Boolean(item.reason) || !item.analyzed)));
+  const hasPending = $derived(pending.length > 0);
+  const coverage: ScanCoverage = $derived(!result ? 'none'
+    : result.mode === 'device' && result.captureComplete && !hasPending && !result.warning ? 'complete' : 'partial');
+  const collection = $derived(enrichCollection(cards, coverage));
+  const scopeCounts = $derived.by(() => {
+    const owned = collection.filter(card => (card.quantity ?? 0) > 0).length;
+    return { all: collection.length, owned, missing: collection.length - owned };
+  });
+  const scopeSession = $derived(page === 'collection' ? result?.id ?? 'catalog' : null);
+
+  $effect.pre(() => {
+    void scopeSession;
+    scope = 'all';
+    scopeDocked = false;
+  });
+  const reviewItems = $derived(reviewCardId
+    ? (result?.items ?? []).filter(item => canonicalCardId(item.id ?? '') === reviewCardId)
+    : allEvidence ? result?.items ?? [] : pending);
+  const availablePrintings = $derived(cardPrintings(reviewId.trim().toUpperCase()));
+  const printingOptions = $derived([
+    { value: '', label: '판본 미확인' },
+    ...availablePrintings.map(printing => ({ value: printing.id, label: [printing.label, printing.rarity].filter(Boolean).join(' · ') }))
+  ]);
+  const canRetry = $derived((desktop || (savedFrames && !savedDraft)) &&
+    (Boolean(result?.captureFrames?.length && !result.stitched)
+      || pending.some((item) => (item.detail && !item.analyzed) || (item.list && !item.detail))));
+  const canConfirm = $derived(result?.mode === 'device' && result.captureComplete
+    && pending.some((item) => item.list && !item.detail));
+  function message(value: unknown) {
+    return String(value instanceof Error ? value.message : value)
+      .replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
+  }
+
+  function report(value: unknown) {
+    feedback = '';
+    error = message(value);
+  }
+
+  function readSidebarCollapsed() {
+    try {
+      return window.localStorage.getItem(sidebarPreference) === 'true';
+    } catch {
+      return false;
+    }
+  }
+
+  function setSidebarCollapsed(collapsed: boolean) {
+    sidebarCollapsed = collapsed;
+    try {
+      window.localStorage.setItem(sidebarPreference, String(collapsed));
+    } catch {
+      // The panel remains usable when storage is unavailable.
+    }
+  }
+
+  async function showScanControls() {
+    if (sidebarCollapsed) setSidebarCollapsed(false);
+    await tick();
+    scanHeading?.focus({ preventScroll: true });
+    scanHeading?.scrollIntoView({ block: 'nearest' });
+  }
+
+  async function refreshDevices() {
+    const read = ++deviceRead;
+    readingDevices = true;
+    try {
+      const seen = await api.devices();
+      if (read !== deviceRead) return;
+      devices = seen;
+      if (!devices.some((entry) => entry.serial === serial)) {
+        serial = (devices.find((entry) => entry.status === 'device') ?? devices[0])?.serial ?? '';
+      }
+    } catch (value) {
+      if (read === deviceRead) report(value);
+    } finally {
+      if (read === deviceRead) readingDevices = false;
+    }
+  }
+
+  async function usbConnection(action: 'request' | 'reconnect' | 'disconnect') {
+    if (!usb || busy || (connectingUsb && action !== 'disconnect')) return;
+    const attempt = ++usbAttempt;
+    error = ''; feedback = '';
+    connectingUsb = action !== 'disconnect';
+    try {
+      if (action === 'request') {
+        const next = await usb.request();
+        if (next && attempt === usbAttempt) serial = next.serial;
+      } else if (action === 'reconnect') {
+        await usb.reconnect(serial);
+      } else {
+        await usb.disconnect();
+      }
+    } catch (value) {
+      if (attempt === usbAttempt && !(value instanceof DOMException && value.name === 'AbortError')) report(value);
+    } finally {
+      if (attempt === usbAttempt) {
+        connectingUsb = false;
+        await refreshDevices();
+      }
+    }
+  }
+
+  async function checkSavedFrames() {
+    if (!usb) return;
+    const id = result?.id;
+    const [draft, frames] = await Promise.all([usb.hasDraft(), id ? usb.hasCapture(id) : false]);
+    if (id === result?.id) { savedDraft = draft; savedFrames = frames; }
+  }
+
+  async function refreshCatalog(quiet = false) {
+    if (readingCatalog || savingReview || resettingScan) return;
+    readingCatalog = true;
+    try {
+      catalog = await api.refreshCatalog();
+      result = (await api.initial()).result;
+      if (!quiet) feedback = '공식 카드 카탈로그를 갱신했습니다.';
+    } catch (value) {
+      if (!quiet) report(value);
+    } finally {
+      readingCatalog = false;
+    }
+  }
+
+  onMount(() => {
+    const disconnect = api.onProgress((event) => { progress = event; });
+    const stopAccount = api.onCodexChange((state) => { codex = state; });
+    const stopUsb = usb?.onChange(() => { void refreshDevices(); });
+    void (async () => {
+      try {
+        const initial = await api.initial();
+        catalog = initial.catalog;
+        result = initial.result;
+        await checkSavedFrames();
+        if (localWeb) {
+          const { currentLocalJob, resumeLocalScan } = await import('./local-bridge');
+          const running = await currentLocalJob();
+          if (running) {
+            busy = true;
+            try { result = await resumeLocalScan(running); }
+            finally { busy = false; progress = null; }
+          }
+        }
+        if (desktop && !catalog.officialCount) void refreshCatalog(true);
+      } catch (value) {
+        report(value);
+      } finally {
+        initializing = false;
+      }
+      if (canUseDevice) void refreshDevices();
+    })();
+    const timer = setInterval(() => { if (canUseDevice && !busy && !connectingUsb) void refreshDevices(); }, 7500);
+    return () => {
+      disconnect();
+      stopAccount();
+      stopUsb?.();
+      clearInterval(timer);
+    };
+  });
+
+  function accountPanel() {
+    accountOpen = !accountOpen;
+    if (accountOpen && codex.status !== 'waiting') void accountAction('status');
+  }
+
+  function changePage(next: typeof page) {
+    if (page !== next) {
+      animatePageChange = true;
+      page = next;
+      scrollViewport?.scrollTo({ top: 0 });
+    }
+    if (next === 'decks' && desktop && codex.status === 'unknown') void accountAction('status');
+  }
+
+  function changeScope(next: Scope) {
+    scope = next;
+  }
+
+  function dockScope(next: boolean) {
+    if (scopeDocked === next) return;
+    const active = document.activeElement;
+    const value = active?.getAttribute('data-collection-scope');
+    scopeDocked = next;
+    if (!value) return;
+    void tick().then(() => {
+      if (page !== 'collection' || scopeDocked !== next) return;
+      if (document.activeElement === active || document.activeElement === document.body) {
+        document.getElementById(`collection-scope-${next ? 'header' : 'inline'}-${value}`)?.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  async function accountAction(action: 'status' | 'login' | 'cancel' | 'logout') {
+    if (accountBusy) return;
+    accountBusy = true;
+    try {
+      codex = await ({
+        status: api.codexStatus, login: api.codexLogin, cancel: api.codexCancelLogin, logout: api.codexLogout
+      })[action]();
+    } catch (value) {
+      codex = { status: 'error', message: message(value) };
+    } finally {
+      accountBusy = false;
+    }
+  }
+
+  async function launch() {
+    if (!ready || busy || launching) return;
+    launching = true;
+    error = '';
+    try {
+      await api.launch(serial);
+      feedback = '알리시온을 열었습니다. 기기에서 카드 → 카드 목록을 열어 주세요.';
+    } catch (value) {
+      report(value);
+    } finally {
+      launching = false;
+    }
+  }
+
+  async function start(nextMode: 'device' | 'retry' | 'confirm') {
+    if (reviewBusy) return;
+    error = '';
+    feedback = '';
+    stopping = false;
+    busy = true;
+    progress = nextMode === 'device'
+      ? { label: '스캔 중', detail: 'Android 화면 확인 중' }
+      : null;
+    try {
+      const withDetails = confirmDetails;
+      confirmDetails = false;
+      const next = await (nextMode === 'device' ? api.scan(serial, withDetails)
+        : nextMode === 'confirm' ? api.confirmSavedList(serial) : api.retry());
+      if (next) {
+        result = next;
+        clearReviewSelection();
+        allEvidence = false;
+      }
+    } catch (value) {
+      report(value);
+    } finally {
+      if (usb) await checkSavedFrames().catch(report);
+      busy = false;
+      stopping = false;
+      progress = null;
+    }
+  }
+
+  async function stop() {
+    stopping = true;
+    try { await api.cancel(); } catch (value) { report(value); stopping = false; }
+  }
+
+  function openResetScan() {
+    if (initializing || reviewBusy || !hasScanData) return;
+    resetScanError = '';
+    resetScanDialog?.showModal();
+  }
+
+  async function resetScan() {
+    if (initializing || reviewBusy || !hasScanData) return;
+    resettingScan = true;
+    resetScanError = '';
+    try {
+      await api.resetScan(result?.id ?? null);
+      result = null;
+      savedFrames = false;
+      savedDraft = false;
+      clearReviewSelection();
+      allEvidence = false;
+      error = '';
+      feedback = '스캔 데이터를 초기화했습니다.';
+      resetScanDialog?.close();
+      await tick();
+      summaryHeading?.focus({ preventScroll: true });
+    } catch (value) {
+      resetScanError = message(value);
+    } finally {
+      resettingScan = false;
+    }
+  }
+
+  function openReview(cardId = '') {
+    if (!reviewDialog || reviewDialog.open) return;
+    reviewCardId = cardId;
+    reviewDialog.showModal();
+    reviewOpen = true;
+  }
+
+  function clearReviewSelection() {
+    evidenceRequest++;
+    selected = null;
+    evidence = null;
+    readingEvidence = false;
+  }
+
+  function closeReview() {
+    const scoped = Boolean(reviewCardId);
+    reviewOpen = false;
+    clearReviewSelection();
+    allEvidence = false;
+    reviewCardId = '';
+    if (!scoped && !hasPending) summaryHeading?.focus({ preventScroll: true });
+  }
+
+  function dismissReviewItem() {
+    clearReviewSelection();
+    if (reviewDialog?.open) reviewClose?.focus({ preventScroll: true });
+  }
+
+  async function showEvidence(item: Item) {
+    const request = ++evidenceRequest;
+    selected = item;
+    evidence = null;
+    readingEvidence = true;
+    reviewId = item.id ?? '';
+    reviewPrinting = item.printingId ?? '';
+    reviewQuantity = item.quantity ?? undefined;
+    await tick();
+    if (request !== evidenceRequest) return;
+    reviewHeading?.focus();
+    try {
+      const image = await api.evidence(item.index);
+      if (request === evidenceRequest) evidence = image;
+    } catch (value) {
+      if (request === evidenceRequest) report(value);
+    } finally {
+      if (request === evidenceRequest) readingEvidence = false;
+    }
+  }
+
+  async function review(excluded: boolean) {
+    if (!selected || reviewBusy) return;
+    savingReview = true;
+    error = ''; feedback = '';
+    try {
+      if (!excluded && (reviewQuantity === undefined || !reviewId.trim())) {
+        throw new Error('카드 번호와 보유 수량을 입력해 주세요.');
+      }
+      const printingId = availablePrintings.some(printing => printing.id === reviewPrinting)
+        ? reviewPrinting : selected.printingId === undefined ? undefined : null;
+      result = await api.review(selected.index, { id: reviewId, quantity: reviewQuantity ?? 0, excluded, printingId });
+      dismissReviewItem();
+      feedback = excluded ? '해당 항목을 보유 카드 집계에서 제외했습니다.' : '보유 카드 집계를 수정했습니다.';
+    } catch (value) {
+      report(value);
+    } finally {
+      savingReview = false;
+    }
+  }
+</script>
+
+{#snippet scanProgress()}
+  <div class="job" aria-live="polite">
+    <strong>{stopping ? '중지 중' : progress?.label ?? '준비 중'}</strong>
+    <p>{progress?.detail ?? '이미지를 준비하고 있습니다.'}</p>
+  </div>
+  <button class="button outline full" onclick={stop} disabled={stopping}>중지</button>
+{/snippet}
+
+{#snippet operationNotice()}
+  {#if error || feedback}
+    <div class:warning={Boolean(error)} class="notice" role={error ? 'alert' : 'status'}>
+      {#if error}<CircleAlert size={17} />{:else}<Check size={17} />{/if}
+      <span>{error || feedback}</span>
+      <button class="icon-button" aria-label="알림 닫기" onclick={() => { error = ''; feedback = ''; }}><X size={16} /></button>
+    </div>
+  {/if}
+{/snippet}
+
+<svelte:window onkeydown={(event) => {
+  if (event.key === 'Escape' && !event.defaultPrevented) {
+    widthTooltipDismissed = true;
+    accountOpen = false;
+  }
+}} />
+
+<div class="workspace-shell" class:collection-panel-open={!sidebarCollapsed}
+  style:--workspace-header-height={`${headerHeight}px`}>
+<header class="topbar" class:mac-titlebar={api.platform === 'darwin'} class:overlay-titlebar={desktop && api.platform !== 'darwin'}
+  bind:offsetHeight={headerHeight}>
+  <div class="topbar-inner">
+    <div class="topbar-start">
+      <button type="button" class="icon-button sidebar-toggle" aria-label={sidebarToggleLabel} title={sidebarToggleLabel}
+        aria-expanded={!sidebarCollapsed} aria-controls="scan-summary scan-sidebar"
+        onclick={() => setSidebarCollapsed(!sidebarCollapsed)}>
+        <PanelLeft size={18} aria-hidden="true" />
+      </button>
+      <div class="brand"><span class="brand-icon"><Layers2 size={17} strokeWidth={2.2} /></span><span class="brand-name">디딱</span></div>
+    </div>
+    <nav class="workspace-links" aria-label="작업 공간">
+      <button aria-current={page === 'collection' ? 'page' : undefined} onclick={() => changePage('collection')}>카드풀</button>
+      <button aria-current={page === 'decks' ? 'page' : undefined} onclick={() => changePage('decks')}>덱 추천</button>
+      {#if page === 'collection'}
+        <div class="header-collection-scope" class:docked={scopeDocked} inert={!scopeDocked}>
+          <span class="header-scope-divider" aria-hidden="true">|</span>
+          <CollectionScope {scope} counts={scopeCounts} hasHoldings={coverage !== 'none'} onChange={changeScope} header />
+        </div>
+      {/if}
+    </nav>
+    <div class="topbar-end">
+      <div class="workspace-width-control" class:tooltip-dismissed={widthTooltipDismissed}>
+        <button type="button" class="workspace-width-toggle" aria-label="본문 전체 너비"
+          aria-pressed={workspaceExpanded} aria-controls="workspace-content" aria-describedby="workspace-width-tooltip"
+          onpointerenter={() => widthTooltipDismissed = false} onfocus={() => widthTooltipDismissed = false}
+          onclick={() => workspaceExpanded = !workspaceExpanded}>
+          {#if workspaceExpanded}<Minimize2 size={17} aria-hidden="true" />
+          {:else}<Maximize2 size={17} aria-hidden="true" />{/if}
+        </button>
+        <div class="workspace-width-tooltip" id="workspace-width-tooltip" role="tooltip">
+          <span>{workspaceWidthHint}</span>
+        </div>
+      </div>
+      {#if api.platform === 'web'}<DesktopDownload />{/if}
+      {#if desktop}
+      <div class="account-control">
+        <button class="account-button" aria-expanded={accountOpen} aria-controls="codex-account"
+          aria-label={codex.status === 'connected' ? 'Codex 연결됨' : undefined} onclick={accountPanel}>
+          {#if codex.status === 'connected'}<span class="account-status-dot" aria-hidden="true"></span>{/if}
+          <CodexIcon />
+          Codex
+        </button>
+        {#if accountOpen}
+          <section class="account-panel" id="codex-account" aria-label="Codex 연결">
+            <div class="account-heading">
+              <strong><CodexIcon /> Codex</strong>
+              <button class="icon-button" aria-label="Codex 패널 닫기" onclick={() => accountOpen = false}><X size={16} /></button>
+            </div>
+            {#if codex.status === 'connected'}
+              <p>ChatGPT 계정이 연결되어 있습니다.</p>
+              <button class="button outline" onclick={() => accountAction('logout')} disabled={accountBusy}>로그아웃</button>
+            {:else if codex.status === 'waiting'}
+              <p>브라우저에서 ChatGPT 로그인을 완료하세요.</p>
+              <button class="button outline" onclick={() => accountAction('cancel')} disabled={accountBusy}>로그인 취소</button>
+            {:else}
+              <p>{codex.message || 'ChatGPT 계정으로 로그인할 수 있습니다.'}</p>
+              <button class="button primary" onclick={() => accountAction('login')} disabled={accountBusy}>
+                <CodexIcon />
+                {accountBusy ? '연결 확인 중' : 'Codex 로그인'}
+              </button>
+            {/if}
+          </section>
+        {/if}
+      </div>
+      {/if}
+    </div>
+  </div>
+</header>
+
+<div class="workspace-scroll workspace-compact-scroll" bind:this={compactScrollViewport}>
+<main class="workspace-body" aria-label={page === 'collection' ? '카드풀' : '덱 추천'}>
+  <div class="layout" class:workspace-expanded={workspaceExpanded}>
+    {#if page === 'collection'}
+      <div class="gallery-width-reference" aria-hidden="true" bind:clientWidth={galleryLayoutWidth}></div>
+    {/if}
+    <div class="collection-sidebar-column" class:sidebar-collapsed={sidebarCollapsed}>
+      <div class="collection-sidebar-scroll">
+        <div class="collection-panel-slot scan-summary-slot" inert={sidebarCollapsed}>
+          <div class="collection-panel-content">
+            <section class="panel scan-summary" id="scan-summary" aria-labelledby="results-title">
+              <div class="scan-summary-header">
+                <div>
+                  <h2 id="results-title" tabindex="-1" bind:this={summaryHeading}>스캔 결과</h2>
+                  <p>{result ? `${date.format(new Date(result.createdAt))} · ${result.mode === 'device' ? 'Android 캡처' : '가져온 이미지'}` : '최근 스캔 기록이 없습니다.'}</p>
+                </div>
+                {#if hasScanData}
+                  <button type="button" class="icon-button reset-scan-trigger" aria-label="스캔 데이터 초기화"
+                    title="스캔 데이터 초기화" aria-haspopup="dialog" aria-controls="reset-scan"
+                    disabled={initializing || reviewBusy} onclick={openResetScan}>
+                    <Trash2 size={17} aria-hidden="true" />
+                  </button>
+                {/if}
+              </div>
+              <dl class="stats">
+                <div><dt>카드 종류</dt><dd>{result ? number.format(cards.length) : '—'}{#if result}<small>종</small>{/if}</dd></div>
+                <div><dt>총 보유 수량</dt><dd>{result ? number.format(total) : '—'}{#if result}<small>장</small>{/if}</dd></div>
+                {#if hasPending}
+                  <div><dt>확인 필요</dt><dd class="has-pending">{number.format(pending.length)}<small>건</small></dd></div>
+                {/if}
+              </dl>
+
+              {#if result?.warning}
+                <div class="notice warning result-notice"><CircleAlert size={16} /><span>{result.warning}</span></div>
+              {/if}
+
+              {#if hasPending}
+                <button class="button outline full" aria-haspopup="dialog" aria-controls="scan-review" onclick={() => openReview()}>
+                  <ClipboardCheck size={16} aria-hidden="true" /> 검토 대기
+                </button>
+              {:else if canRetry}
+                <button class="button outline full" disabled={reviewBusy} onclick={() => start('retry')}>
+                  <RefreshCw size={15} aria-hidden="true" /> 저장된 이미지 다시 분석
+                </button>
+              {/if}
+            </section>
+          </div>
+        </div>
+
+        <div class="collection-panel-slot scan-controls-slot" inert={sidebarCollapsed}>
+          <div class="collection-panel-content">
+            <aside class="sidebar" id="scan-sidebar" aria-label="스캔과 카탈로그">
+              <section class="panel controls" aria-labelledby="scan-title">
+                <div class="section-title">
+                  <div class="section-icon"><ScanLine size={19} /></div>
+                  <h2 id="scan-title" tabindex="-1" bind:this={scanHeading}>카드 스캔</h2>
+                  <button type="button" class="icon-button scan-help-trigger" aria-label="카드 스캔 방법"
+                    title="카드 스캔 방법" aria-haspopup="dialog" aria-controls="scan-help" onclick={() => scanHelpDialog?.showModal()}>
+                    <CircleQuestionMark size={18} aria-hidden="true" />
+                  </button>
+                </div>
+
+                {#if usb && !usb.supported}
+                  <p class="scan-support">{window.isSecureContext ? '이 브라우저에서는 USB 기기를 연결할 수 없습니다. PC의 Chrome 또는 Edge에서 이 페이지를 열어 스캔하세요.' : 'USB 스캔을 사용하려면 이 페이지를 HTTPS 또는 localhost로 여세요.'}</p>
+                {:else}
+                  {#if !usbEmpty}
+                    <label for="device">Android 기기</label>
+                    <div class="device-picker">
+                      <Select id="device" class="device-select" label="Android 기기" options={deviceOptions}
+                        bind:value={serial} disabled={busy || connectingUsb} placeholder="연결된 기기 없음">
+                        {#snippet icon()}<Smartphone size={16} aria-hidden="true" />{/snippet}
+                      </Select>
+                      <button class="button outline icon-button" aria-label="기기 새로고침" title="기기 새로고침" onclick={refreshDevices} disabled={busy || readingDevices}>
+                        <RefreshCw size={16} class={readingDevices ? 'spin' : ''} />
+                      </button>
+                    </div>
+                  {/if}
+                  {#if usb}
+                    {#if connectingUsb}
+                      <p class="device-hint" role="status">휴대폰에 USB 디버깅 허용 창이 뜨면 승인하세요.</p>
+                      <button class="button outline full" onclick={() => usbConnection('disconnect')}>연결 취소</button>
+                    {:else if ready}
+                      <button class="text-button" disabled={busy} onclick={() => usbConnection('disconnect')}>USB 연결 해제</button>
+                    {:else if device?.status === 'available'}
+                      <button class="button primary full launch" disabled={busy} onclick={() => usbConnection('reconnect')}>
+                        <Plug size={16} /> USB 다시 연결
+                      </button>
+                      <button class="text-button" disabled={busy} onclick={() => usbConnection('request')}>USB 기기 추가</button>
+                      <p class="device-hint">휴대폰에서 USB 디버깅을 켜고 데이터 케이블로 연결하세요.</p>
+                    {:else}
+                      <button class="button primary full" class:launch={!usbEmpty} disabled={busy} onclick={() => usbConnection('request')}>
+                        <Plug size={16} /> USB 기기 추가
+                      </button>
+                      {#if !usbEmpty}<p class="device-hint">휴대폰에서 USB 디버깅을 켜고 데이터 케이블로 연결하세요.</p>{/if}
+                    {/if}
+                  {:else if !ready}
+                    <p class="device-hint"><Plug size={14} /> {device?.status === 'unauthorized' ? '기기에서 USB 디버깅을 허용하세요.' : 'USB 디버깅이 켜진 기기를 연결하세요.'}</p>
+                  {/if}
+                  {#if !usbEmpty}
+                    <button class="button outline full launch" onclick={launch} disabled={!ready || busy || launching}>
+                      <Play size={15} /> {launching ? '앱 실행 중' : '알리시온 실행'} <ArrowUpRight size={14} class="end-icon" />
+                    </button>
+
+                    <div class="instructions">
+                      <strong>스캔하기 전에</strong>
+                      <p>앱에서 <b>카드 → 카드 목록</b>을 열고 필터를 <b>보유 중인 것만</b>으로 설정하세요. 검색과 다른 필터는 초기화하세요.</p>
+                    </div>
+                  {/if}
+
+                  {#if !busy && !usbEmpty}
+                    {#if !usb}<label class="detail-option"><input type="checkbox" bind:checked={confirmDetails} /> 미확인 카드 상세 화면 열기</label>{/if}
+                    <button class="button primary full" onclick={() => start('device')} disabled={!ready || launching || reviewBusy}>
+                      <Camera size={17} /> 스캔 시작
+                    </button>
+                  {/if}
+                {/if}
+                {#if busy}{@render scanProgress()}{/if}
+                {#if savedDraft && !busy}
+                  <button class="text-button" disabled={reviewBusy} onclick={() => start('retry')}><RefreshCw size={14} /> 중단된 촬영 분석하기</button>
+                {/if}
+              </section>
+
+              <section class="panel catalog" aria-labelledby="catalog-title">
+                <div class="section-title">
+                  <div class="section-icon"><Database size={17} /></div>
+                  <h2 id="catalog-title">카드 카탈로그</h2>
+                  {#if desktop}<button class="icon-button catalog-sync" aria-label="공식 카탈로그 갱신" title="공식 카탈로그 갱신" onclick={() => refreshCatalog()} disabled={readingCatalog || savingReview || resettingScan}>
+                    <RefreshCw size={16} class={readingCatalog ? 'spin' : ''} />
+                  </button>{/if}
+                </div>
+                <p>{readingCatalog && !catalog.officialCount ? '공식 배출표를 가져오는 중' : catalog.officialCount ? `공식 배출표 · ${number.format(catalog.officialCount)}종` : '공식 배출표 연결 대기'}</p>
+                {#if catalog.count > catalog.officialCount}<p>추가 자료 · {number.format(catalog.count - catalog.officialCount)}종</p>{/if}
+              </section>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="workspace-scroll workspace-content-scroll" bind:this={contentScrollViewport}>
+      <div class="workspace-status">
+        {#if !reviewOpen}{@render operationNotice()}{/if}
+        {#if sidebarCollapsed && busy && !reviewOpen}
+          <div class="panel scan-progress-inline collapsed-scan-progress">
+            {@render scanProgress()}
+          </div>
+        {/if}
+      </div>
+      <div class="workspace-content" id="workspace-content">
+        <WorkspaceHeader title={page === 'collection' ? '카드풀' : '덱 추천'}
+          description={page === 'collection' ? '전체 카드 목록과 카드별 보유 수량을 확인하세요.'
+            : '보유 카드로 구성하기 쉬운 티어 덱과 부족한 카드의 획득처를 확인하세요.'} />
+        {#key page}
+          <div class:workspace-page-enter={animatePageChange}>
+            {#if page === 'decks'}
+              <DeckWorkspace scan={result} {coverage} {codex} dropRates={catalog.dropRates} onScan={sidebarCollapsed ? showScanControls : undefined}
+                onConnect={() => { if (!accountOpen) accountPanel(); }} onReview={openReview} />
+            {:else}
+              <section class="panel collection-gallery" aria-label="카드 갤러리">
+                {#key result?.id}
+                  <CollectionExplorer {collection} scan={result} {coverage} dropRates={catalog.dropRates} onReview={openReview} layoutWidth={galleryLayoutWidth}
+                    {scope} {scopeCounts} {scopeDocked} {scrollViewport} onScopeChange={changeScope} onDockChange={dockScope}
+                    emptyHint={hasPending ? '검토 대기에서 카드 번호와 수량을 확인하세요.'
+                    : canUseDevice ? '휴대폰의 카드 목록을 스캔하면 보유 카드가 표시됩니다.' : 'PC의 Chrome이나 Edge에서 휴대폰을 연결해 카드 목록을 스캔하세요.'} />
+                {/key}
+              </section>
+            {/if}
+          </div>
+        {/key}
+      </div>
+    </div>
+  </div>
+</main>
+</div>
+</div>
+
+  <dialog class="review-dialog reset-scan-dialog" id="reset-scan" bind:this={resetScanDialog} role="alertdialog"
+    aria-labelledby="reset-scan-title" aria-describedby="reset-scan-warning"
+    oncancel={(event) => { if (resettingScan) event.preventDefault(); }}>
+    <header class="review-dialog-header">
+      <h2 id="reset-scan-title">스캔 데이터를 초기화할까요?</h2>
+    </header>
+    <div class="reset-scan-content">
+      <p id="reset-scan-warning">저장된 스캔 결과와 보유 카드 수량, 검토 내역이 초기화됩니다. 초기화한 기록은 앱에서 복구할 수 없습니다.</p>
+      {#if resetScanError}
+        <div class="notice warning" role="alert"><CircleAlert size={16} aria-hidden="true" /><span>{resetScanError}</span></div>
+      {/if}
+      <form class="reset-scan-actions" method="dialog">
+        <button class="button outline" disabled={resettingScan}>취소</button>
+        <button type="button" class="button destructive" onclick={resetScan} disabled={reviewBusy}>
+          {resettingScan ? '초기화 중…' : '초기화'}
+        </button>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog class="review-dialog scan-help-dialog" id="scan-help" bind:this={scanHelpDialog}
+    aria-labelledby="scan-help-title" aria-describedby="scan-help-warning">
+    <header class="review-dialog-top review-dialog-header">
+      <h2 id="scan-help-title">카드 스캔 방법</h2>
+      <form method="dialog">
+        <button class="button outline icon-button" aria-label="스캔 도움말 닫기"><X size={17} aria-hidden="true" /></button>
+      </form>
+    </header>
+    <div class="scan-help-content">
+      <div class="notice warning" id="scan-help-warning">
+        <CircleAlert size={16} aria-hidden="true" />
+        <span>보유 카드 조회용 공식 API가 공개되어 있지 않아 게임 화면을 캡처해 분석합니다. 스캔 기능 이용에 따른 책임은 사용자에게 있습니다.</span>
+      </div>
+      {#if usb}
+        <p>PC의 <strong>Chrome 또는 Edge</strong>에서 열어 주세요.</p>
+      {:else}
+        <p>PC에 <strong>Android Platform-Tools(ADB)</strong>와 <strong>Tesseract 5(영어 인식 데이터 포함)</strong>를 설치하세요.</p>
+      {/if}
+
+      <ol class="scan-help-steps">
+        <li>
+          <strong>USB 디버깅 켜기</strong>
+          <p>휴대폰의 <b>설정 → 휴대전화 정보 → 빌드 번호</b>를 7번 누르세요. 갤럭시는 <b>소프트웨어 정보</b>에서 빌드 번호를 찾으세요. 설정의 <b>개발자 옵션 → USB 디버깅</b>을 켜세요.</p>
+        </li>
+        <li>
+          <strong>휴대폰 연결</strong>
+          <p>휴대폰 잠금을 풀고 USB 데이터 케이블로 PC에 연결하세요.
+            {#if usb}
+              <b>USB 기기 추가</b>에서 휴대폰을 선택하세요.
+            {/if}
+            휴대폰에 <b>USB 디버깅 허용</b> 창이 뜨면 승인하세요.
+            {#if !usb}
+              <b>Android 기기</b> 목록에서 휴대폰을 선택하세요.
+            {/if}
+          </p>
+        </li>
+        <li>
+          <strong>보유 카드만 표시</strong>
+          <p><b>알리시온 실행</b>을 누르세요. 게임에서 <b>카드 → 카드 목록</b>을 열고 <b>보유 중인 것만</b>을 선택하세요. 검색어와 다른 필터는 초기화하세요.</p>
+        </li>
+        <li><strong>스캔 시작</strong>을 누르세요.</li>
+      </ol>
+    </div>
+  </dialog>
+
+  <dialog class="review-dialog" id="scan-review" bind:this={reviewDialog} aria-labelledby="review-title" onclose={closeReview}>
+    <div class="review-dialog-top">
+      <header class="review-dialog-header">
+        <div>
+          <h2 id="review-title">{reviewCardId ? '보유 수량 수정' : '인식 결과 검토'}</h2>
+          {#if reviewCardId}<p>{reviewCardId}</p>
+          {:else if hasPending}<p>확인 필요 {number.format(pending.length)}건</p>{/if}
+        </div>
+        <form method="dialog">
+          <button class="button outline icon-button" aria-label="검토 창 닫기" bind:this={reviewClose}><X size={17} /></button>
+        </form>
+      </header>
+      {#if reviewOpen && (busy || error || feedback)}
+        <div class="review-status">
+          {@render operationNotice()}
+          {#if busy}<div class="scan-progress-inline">{@render scanProgress()}</div>{/if}
+        </div>
+      {/if}
+    </div>
+    {#if reviewOpen}
+      <div class="review">
+        {#if !reviewCardId && result && (result.items.length || canRetry)}
+          <div class="review-tools">
+            <label><input type="checkbox" bind:checked={allEvidence} /> 모든 카드 항목 보기</label>
+            {#if canRetry}<button class="button outline" onclick={() => start('retry')} disabled={reviewBusy}><RefreshCw size={15} /> 저장된 이미지 다시 분석</button>{/if}
+            {#if desktop && canConfirm}<button class="button outline" onclick={() => start('confirm')} disabled={reviewBusy || !ready}>미확인 카드만 상세 확인</button>{/if}
+          </div>
+        {/if}
+        {#if selected}
+          <div class="review-detail">
+            <div class="review-heading">
+              <h3 tabindex="-1" bind:this={reviewHeading}>카드 항목 {selected.index}</h3>
+              <button class="icon-button" aria-label="검토 항목 닫기" onclick={dismissReviewItem}><X size={17} /></button>
+            </div>
+            {#if readingEvidence}<p>캡처 불러오는 중</p>{/if}
+            {#if evidence}
+              <div class="evidence">
+                <img src={evidence.url} alt="인식 근거가 된 알리시온 캡처" />
+                {#if evidence.x !== null && evidence.y !== null}
+                  <span style:left={`${evidence.x * 100}%`} style:top={`${evidence.y * 100}%`} class="pin"></span>
+                {/if}
+              </div>
+            {:else if localWeb && !readingEvidence}
+              <p>이 PC에 저장된 해당 항목의 캡처가 없습니다.</p>
+            {:else if usb && !readingEvidence}
+              <p>이 브라우저에 저장된 해당 항목의 캡처가 없습니다.</p>
+            {/if}
+            <form onsubmit={(event) => { event.preventDefault(); void review(false); }}>
+              <label>카드 번호<input type="text" bind:value={reviewId} oninput={() => reviewPrinting = ''} placeholder="예시 BT4-001" required /></label>
+              {#if availablePrintings.length > 1}
+                <Select label="판본" options={printingOptions} bind:value={reviewPrinting} />
+              {/if}
+              <label>보유 수량<input type="number" bind:value={reviewQuantity} min="0" max="9999" required /></label>
+              <button type="submit" class="button primary" disabled={reviewBusy}>저장</button>
+              <button type="button" class="button outline" onclick={() => review(true)} disabled={reviewBusy}>집계 제외</button>
+            </form>
+          </div>
+        {/if}
+        {#each reviewItems as item (item.index)}
+          {@const printing = item.printingId ? cardPrintings(item.id ?? '').find(entry => entry.id === item.printingId) : undefined}
+          <button class="review-row" class:selected={selected?.index === item.index} onclick={() => showEvidence(item)} disabled={reviewBusy}>
+            <span><b>{item.id ?? `항목 ${item.index}`}</b><small>{item.excluded ? '집계 제외됨' : item.reason || (item.analyzed ? `보유 ${item.quantity ?? '—'}장` : '분석 대기')}{printing ? ' · ' + printing.label : ''}</small></span>
+            <span>{desktop || localWeb || savedFrames ? '캡처 확인' : '항목 수정'} <ArrowUpRight size={14} /></span>
+          </button>
+        {:else}
+          <div class="empty"><span class="empty-icon"><Check size={26} /></span><strong>검토할 항목이 없습니다</strong></div>
+        {/each}
+      </div>
+    {/if}
+  </dialog>

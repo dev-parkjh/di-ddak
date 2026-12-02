@@ -1,0 +1,44 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+const invoke = (channel) => (...args) => ipcRenderer.invoke(channel, ...args);
+contextBridge.exposeInMainWorld('scanner', {
+  platform: process.platform,
+  decks: invoke('decks'),
+  refreshDecks: invoke('refresh-decks'),
+  openDeckSource: invoke('open-deck-source'),
+  codexStatus: invoke('codex-status'),
+  codexLogin: invoke('codex-login'),
+  codexCancelLogin: invoke('codex-cancel-login'),
+  codexLogout: invoke('codex-logout'),
+  codexAdvice: invoke('codex-advice'),
+  codexStop: invoke('codex-stop'),
+  onCodexChange(callback) {
+    const listener = (_event, status) => callback(status);
+    ipcRenderer.on('codex-changed', listener);
+    return () => ipcRenderer.removeListener('codex-changed', listener);
+  },
+  initial: invoke('initial'),
+  resetScan: invoke('reset-scan'),
+  devices: invoke('devices'),
+  savedCardArt: invoke('saved-card-art'),
+  savedCardEffects: invoke('saved-card-effects'),
+  launch: invoke('launch'),
+  refreshCatalog: invoke('refresh-catalog'),
+  importCatalog: invoke('import-catalog'),
+  scan: invoke('scan'),
+  importImages: invoke('import-images'),
+  retry: invoke('retry'),
+  confirmSavedList: invoke('confirm-saved-list'),
+  cancel: invoke('cancel'),
+  evidence: invoke('evidence'),
+  identifyPrintings: invoke('identify-printings'),
+  review: invoke('review'),
+  openCaptures: invoke('open-captures'),
+  openStitched: invoke('open-stitched'),
+  export: invoke('export'),
+  onProgress(callback) {
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on('progress', listener);
+    return () => ipcRenderer.removeListener('progress', listener);
+  }
+});

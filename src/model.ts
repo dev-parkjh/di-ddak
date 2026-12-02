@@ -1,0 +1,97 @@
+export type Device = { serial: string; status: string; model: string };
+type FinishDropRates = Partial<Record<'base' | 'shine' | 'shinePlus', number>>;
+export type PackDropRates = Record<string, {
+  cards: Record<string, Record<string, number>>;
+  standard: FinishDropRates;
+  withShinePlus: FinishDropRates;
+}>;
+export type Catalog = { count: number; officialCount: number; updatedAt: string | null; dropRates?: PackDropRates };
+export type Card = {
+  id: string; name: string; rarity: string; pack: string; quantity: number; entries: number;
+  source: 'official' | 'import' | 'ocr';
+};
+export type Item = {
+  index: number; id?: string; rarity?: string; quantity: number | null; reason?: string;
+  detail?: string | null; list?: string; analyzed?: boolean; excluded?: boolean;
+  x?: number; y?: number; reviewed?: boolean; printingId?: string | null;
+};
+export type Scan = {
+  id: string; createdAt: string; mode: 'device' | 'import'; pages: number;
+  captureComplete: boolean; stitched?: string; captureFrames?: { file: string; offset: number }[]; warning?: string; items: Item[]; cards: Card[];
+};
+export type Progress = { label: string; detail: string };
+export type Evidence = { url: string; x: number | null; y: number | null };
+export type Color = 'Red' | 'Blue' | 'Yellow' | 'Green' | 'Black' | 'Purple' | 'White';
+export type CodexStatus = { status: 'unknown' | 'disconnected' | 'waiting' | 'connected' | 'error'; message: string };
+export type Advice = { deckId: string; note: string };
+export type CardEffectSection = { label: string; text: string };
+export type Art = { url: string; credit: string; alternate?: Art; gameEffects?: CardEffectSection[] };
+export type ProductSource = {
+  id: string; name: string; kind: 'booster' | 'starter' | 'entry'; url: string; image: string | null;
+  segment?: number; gems?: number; copies?: number; compositionUrl?: string; remainingCopies?: number;
+};
+export type DeckCard = {
+  id: string; name: string; image: Art | null; colors: Color[]; type: string; level: number | null; traits?: string[];
+  rarity: string | null; unitCP: number | null; sources: ProductSource[];
+};
+export type DeckLine = {
+  card: DeckCard; need: number; owned: number; missing: number; egg: boolean; core: boolean;
+  substitutes: { card: DeckCard; count: number; basis: string[] }[];
+};
+export type DeckPlan = {
+  id: string; name: string; colors: Color[]; tier: number | null; style: string; url: string; guide: string | null; masterUrl?: string;
+  hero?: DeckCard; lines: DeckLine[]; mainMissing: number; eggs: number; missingEggs: number; coreMissing: number;
+  replaceable: number; cost: { cp: number; unknown: number }; adaptedCost: { cp: number; unknown: number };
+  sources: (ProductSource & { missingCards: number; missingCopies: number; remainingCopies: number })[];
+};
+export type DeckView = {
+  scanId: string | null; incomplete: boolean; publishedAt: string | null; fetchedAt: string;
+  decks: DeckPlan[]; sources: { meta: string; cards: string; crafting: string; official: string };
+};
+
+export type Scanner = {
+  platform: string;
+  decks(color: Color | ''): Promise<DeckView>;
+  refreshDecks(): Promise<void>;
+  openDeckSource(url: string): Promise<void>;
+  codexStatus(): Promise<CodexStatus>;
+  codexLogin(): Promise<CodexStatus>;
+  codexCancelLogin(): Promise<CodexStatus>;
+  codexLogout(): Promise<CodexStatus>;
+  onCodexChange(callback: (status: CodexStatus) => void): () => void;
+  codexAdvice(color: Color | ''): Promise<Advice[]>;
+  codexStop(): Promise<void>;
+  initial(): Promise<{ catalog: Catalog; result: Scan | null }>;
+  resetScan(id: string | null): Promise<void>;
+  devices(): Promise<Device[]>;
+  webUsb?: {
+    supported: boolean;
+    request(): Promise<Device | null>;
+    reconnect(serial: string): Promise<void>;
+    disconnect(): Promise<void>;
+    onChange(callback: () => void): () => void;
+    hasDraft(): Promise<boolean>;
+    hasCapture(id: string): Promise<boolean>;
+  };
+  savedCardArt?(ids: string[]): Promise<Record<string, Art>>;
+  savedCardEffects?(): Promise<Record<string, CardEffectSection[]>>;
+  launch(serial: string): Promise<void>;
+  refreshCatalog(): Promise<Catalog>;
+  importCatalog(): Promise<Catalog | null>;
+  scan(serial: string, confirmDetails?: boolean): Promise<Scan>;
+  importImages(): Promise<Scan | null>;
+  retry(): Promise<Scan | null>;
+  confirmSavedList(serial: string): Promise<Scan | null>;
+  cancel(): Promise<void>;
+  evidence(index: number): Promise<Evidence | null>;
+  identifyPrintings?(scanId: string, cardId: string): Promise<Record<number, string>>;
+  review(index: number, patch: { id: string; quantity: number; excluded: boolean; printingId?: string | null }): Promise<Scan>;
+  openCaptures(): Promise<void>;
+  openStitched(): Promise<void>;
+  export(format: 'csv' | 'json'): Promise<boolean>;
+  onProgress(callback: (progress: Progress) => void): () => void;
+};
+
+declare global {
+  interface Window { scanner: Scanner }
+}
