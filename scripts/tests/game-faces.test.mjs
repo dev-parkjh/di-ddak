@@ -90,7 +90,7 @@ test('detail uses bundled game effects and the same catalog is searchable in oth
   assert.doesNotMatch(effectPane, /<linearGradient\b/);
   assert.match(effectPane, /<\/svg>시큐리티/);
   assert.doesNotMatch(html, /Alysion GG|디딱 번역/);
-  for (const language of Object.keys(localization.cardLanguages)) {
+  for (const language of Object.keys(localization.gameCardDisplayTexts(card.id))) {
     assert.match(html, new RegExp(`<button[^>]*lang="${language}"[^>]*aria-pressed="${language === 'ko'}"`));
   }
   const withImport = render(detail, { props: {
@@ -122,6 +122,25 @@ test('detail uses bundled game effects and the same catalog is searchable in oth
   assert.deepEqual(localization.gameRuleSections(agumon, 'ko').map(section => section.label), ['카드 효과']);
   assert.equal(localization.gameCardTexts('P-012').ja.name, '八神太一（デジモンアドベンチャー Vテイマー01）');
   assert.equal(localization.gameCardTexts('BT1-106').en.name, 'Symphony No. 1 <Polyphony>');
+});
+
+test('Vikemon offers Japanese and Simplified Chinese while suppressing Japanese text mislabeled as Traditional Chinese', async () => {
+  const { default: detail } = await vite.ssrLoadModule('/src/CollectionCardDetail.svelte');
+  const { enrichCollection } = await vite.ssrLoadModule('/src/lib/collection-catalog.ts');
+  const card = enrichCollection([], 'none').find(card => card.id === 'BT2-031');
+  for (const printingId of ['116031', '11603101']) {
+    const texts = localization.gameCardDisplayTexts(card.id, printingId);
+    assert.equal(texts['zh-Hant'], undefined);
+    assert.equal(texts['zh-Hans'].name, '维京兽');
+    assert.equal(texts.ja.name, 'ヴァイクモン');
+
+    const html = render(detail, {
+      props: { card, quantity: '보유 여부 미확인', initialPrintingId: printingId, onClose() {} }
+    }).body;
+    assert.doesNotMatch(html, /<button[^>]*lang="zh-Hant"/);
+    assert.match(html, /<button[^>]*lang="zh-Hans"/);
+    assert.match(html, /<button[^>]*lang="ja"/);
+  }
 });
 
 test('detail foil follows the selected printing and its original art and frame materials', async () => {

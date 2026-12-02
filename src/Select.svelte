@@ -223,12 +223,14 @@
   .select-field > .field-label { margin-block-end: 4px; }
   .trigger, select {
     width: 100%; min-width: 0; min-height: var(--select-height, 34px); padding: 6px 9px;
-    border: 1px solid var(--border); border-radius: 7px; background: var(--paper);
+    border: 1px solid var(--panel-border); border-radius: 7px; background: var(--control-surface);
     color: var(--ink); font-size: var(--select-font-size, 12px); line-height: 1.4;
   }
   .trigger { display: flex; align-items: center; gap: 8px; text-align: left; }
-  .trigger:hover:not(:disabled), .trigger[aria-expanded="true"] { border-color: var(--accent); }
-  .trigger:disabled, select:disabled { color: var(--muted); background: #f0f2f6; }
+  .trigger:hover:not(:disabled), .trigger[aria-expanded="true"] {
+    border-color: var(--control-hover-border); background: light-dark(var(--paper), var(--hover-surface));
+  }
+  .trigger:disabled, select:disabled { color: var(--muted); background: var(--disabled-surface); }
   .trigger-text { flex: 1; min-width: 0; }
   .trigger-text .field-label { margin-bottom: 2px; }
   .value { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -237,13 +239,13 @@
   .trigger[aria-expanded="true"] :global(.arrow) { transform: rotate(180deg); color: var(--accent); }
 
   .options, .option-width {
-    padding-inline: 4px; border-inline: 1px solid var(--border);
+    padding-inline: 4px; border-inline: 1px solid var(--panel-border);
     color: var(--ink); font: inherit; font-size: var(--select-font-size, 12px); line-height: 1.4;
   }
   .options {
     position: fixed; inset: 0 auto auto 0; max-height: 15rem; margin: 0; padding-block: 4px;
     visibility: hidden; overflow: auto; overscroll-behavior: contain; list-style: none;
-    border-block: 1px solid var(--border); border-radius: 9px; background: var(--paper);
+    border-block: 1px solid var(--panel-border); border-radius: 9px; background: var(--floating-surface);
     box-shadow: 0 5px 16px rgb(25 33 55 / 14%);
   }
   /* Let intrinsic sizing use the same font, padding, and check column as the open menu. */
@@ -263,7 +265,7 @@
   }
   .option > .option-labels { display: grid; white-space: nowrap; }
   .option-labels, .option[aria-selected="true"] { font-weight: 650; }
-  .option:hover, .option.active { background: #f0f3f8; }
+  .option:hover, .option.active { background: var(--hover-surface); }
   .option[aria-selected="true"] { background: var(--wash); color: var(--accent); }
   .trigger:focus-visible[aria-expanded="true"] + .options .option.active {
     outline: 2px solid var(--accent); outline-offset: -2px;

@@ -30,6 +30,19 @@ export function gameCardTexts(id: string, printingId?: string): Localizations {
   return Object.hasOwn(cards, card) ? cards[card] : {};
 }
 
+const japaneseKana = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
+
+export function gameCardDisplayTexts(id: string, printingId?: string): Localizations {
+  const texts = gameCardTexts(id, printingId);
+  const { 'zh-Hant': traditional, ...otherLanguages } = texts;
+  if (!traditional) return texts;
+
+  // The game's TW column can contain Japanese card text alongside translated UI labels.
+  const fields = [traditional.name, traditional.traits, traditional.typeLabel,
+    ...Object.values(traditional.rules).flatMap(runs => runs.map(run => run.text))];
+  return fields.some(text => japaneseKana.test(text)) ? otherLanguages : texts;
+}
+
 export function gameCardSearchTexts(id: string, printingIds: string[]) {
   const texts = new Set([gameCardTexts(id), ...printingIds.map(printingId => gameCardTexts(id, printingId))]);
   return [...texts].flatMap(text => (Object.keys(text) as CardLanguage[]).map(language => ({

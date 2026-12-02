@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
-  import { ArrowUpRight, CircleAlert, Layers2, PackageOpen, RefreshCw } from '@lucide/svelte';
+  import { onDestroy, tick, untrack, type Snippet } from 'svelte';
+  import { ArrowUpRight, CircleAlert, Layers2, PackageOpen } from '@lucide/svelte';
+  import CodexAnalysisDialog from './components/CodexAnalysisDialog.svelte';
   import CodexIcon from './components/CodexIcon.svelte';
   import CardArt from './CardArt.svelte';
   import CollectionCardDetail from './CollectionCardDetail.svelte';
@@ -9,11 +10,11 @@
   import { openCardDetail } from './lib/card-detail-transition';
   import { collectionQuantityLabel, enrichDeckCard, type ScanCoverage } from './lib/collection-catalog';
   import { localCardArt } from './lib/personal-art';
-  import type { Advice, Art, CodexStatus, Color, DeckCard, DeckPlan, DeckView, PackDropRates, Scan } from './model';
+  import type { Art, CodexAdviceStage, CodexChoice, CodexStatus, Color, DeckCard, DeckPlan, DeckView, PackDropRates, Scan } from './model';
 
-  let { scan, coverage, codex, dropRates, onScan, onConnect, onReview }: {
+  let { scan, coverage, codex, dropRates, scrollViewport, dockedResults = $bindable(), onScan, onConnect, onReview }: {
     scan: Scan | null; coverage: ScanCoverage; codex: CodexStatus; onScan?: () => void; onConnect: () => void;
-    dropRates?: PackDropRates; onReview?: (id: string) => void;
+    dropRates?: PackDropRates; scrollViewport?: HTMLDivElement; dockedResults?: Snippet<[boolean]>; onReview?: (id: string) => void;
   } = $props();
 
   const api = window.scanner;
@@ -36,15 +37,22 @@
   let tab = $state<'missing' | 'all' | 'sources'>('missing');
   let error = $state('');
   let loading = $state(true);
-  let refreshing = $state(false);
-  let analyzing = $state(false);
-  let advice = $state<Advice[]>([]);
+  let activeAnalysis = $state.raw<{ id: string; key: string; decks: DeckPlan[] }>();
+  let stage = $state<CodexAdviceStage>();
+  let stopping = $state(false);
+  let analysisKey = $state('');
+  let preferredChoice = $state<CodexChoice>();
+  let codexOnly = $state(false);
   let artwork = $state<Record<string, Art>>({});
   let activeCard = $state.raw<{ card: DeckCard; trigger: HTMLButtonElement }>();
+  let resultsAnchor = $state<HTMLDivElement>();
+  let deckLayout = $state<HTMLDivElement>();
+  let detailPanel = $state<HTMLElement>();
+  let listHeight = $state<number>();
+  let detailHeaderHeight = $state(0);
   let request = 0;
-  let adviceRequest = 0;
-  let shownScanId: string | null = null;
 
+  const analyzing = $derived(!!activeAnalysis);
   const canAnalyze = $derived(Boolean(scan?.cards.length && view?.decks.length));
   const ordered = $derived.by(() => {
     // The planner returns decks in order of completion using owned cards and substitutes.
@@ -52,13 +60,98 @@
     return sort === 'tier' ? [...decks].sort((a, b) =>
       (a.tier ?? Number.MAX_SAFE_INTEGER) - (b.tier ?? Number.MAX_SAFE_INTEGER)) : decks;
   });
-  const selected = $derived(ordered.find((deck) => deck.id === selectedId) ?? ordered[0]);
-  const note = $derived(advice.find((pick) => pick.deckId === selected?.id)?.note);
+  const advice = $derived(view?.codexAnalysis?.recommendations ?? []);
+  const adviceNotes = $derived(new Map(advice.map(({ deckId, note }) => [deckId, note])));
+  const shownDecks = $derived(codexOnly && advice.length ? ordered.filter((deck) => adviceNotes.has(deck.id)) : ordered);
+  const selected = $derived(shownDecks.find((deck) => deck.id === selectedId) ?? shownDecks[0]);
+  const note = $derived(selected && adviceNotes.get(selected.id));
   const cardDetail = $derived(activeCard && enrichDeckCard(activeCard.card, scan?.cards ?? [], coverage));
   const lines = $derived(selected?.lines
     .filter((line) => tab === 'all' || line.missing)
     .sort((a, b) => tab === 'missing'
       ? Number(b.core) - Number(a.core) || b.missing - a.missing : Number(b.egg) - Number(a.egg)) ?? []);
+
+  const requestedDetail = $derived(selected && { selected, tab, lines, note });
+  type Detail = NonNullable<typeof requestedDetail>;
+  let displayed = $state.raw<Detail>();
+  let measuring = $state.raw<Detail>();
+  let probe = $state<HTMLElement>();
+
+  function deckViewportBounds(viewport: HTMLElement) {
+    const style = getComputedStyle(viewport);
+    const topInset = parseFloat(style.scrollPaddingBlockStart) || 0;
+    const bottomInset = parseFloat(style.scrollPaddingBlockEnd) || 0;
+    return {
+      topInset, bottomInset,
+      top: viewport.getBoundingClientRect().top + topInset,
+      height: viewport.clientHeight - topInset - bottomInset
+    };
+  }
+
+  $effect.pre(() => {
+    const next = requestedDetail;
+    const viewport = scrollViewport;
+    const busy = loading;
+    return untrack(() => {
+      let cancelled = false;
+      let frame = 0;
+      measuring = undefined;
+      const panel = detailPanel;
+      const previous = displayed;
+      if (!next || !previous || !panel || !viewport || busy ||
+          (next.selected.id === previous.selected.id && next.tab === previous.tab)) {
+        displayed = next;
+        return;
+      }
+
+      const bounds = deckViewportBounds(viewport);
+      const offset = panel.getBoundingClientRect().top - bounds.top;
+      if (viewport.scrollTop <= 1) {
+        displayed = next;
+        return;
+      }
+
+      // Measure at the live panel width while the previous result still holds the scroll range.
+      measuring = next;
+      const start = viewport.scrollTop;
+      const panelTop = Math.max(0, start + offset);
+      void tick().then(() => {
+        if (cancelled) return;
+        if (!probe) {
+          displayed = next;
+          return;
+        }
+        const height = probe.getBoundingClientRect().height;
+        measuring = undefined;
+        const fits = height <= bounds.height;
+        const top = panelTop + height <= bounds.height ? 0 : Math.min(start, panelTop);
+        if (!fits || start - top <= 1 || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          viewport.scrollTop = top;
+          displayed = next;
+          return;
+        }
+
+        const started = performance.now();
+        let lastTop = viewport.scrollTop;
+        const move = (now: number) => {
+          if (Math.abs(viewport.scrollTop - lastTop) > 1) {
+            displayed = next;
+            return;
+          }
+          const progress = Math.min(1, (now - started) / 260);
+          viewport.scrollTop = top + (start - top) * (1 - progress) ** 3;
+          lastTop = viewport.scrollTop;
+          if (progress < 1) frame = requestAnimationFrame(move);
+          else displayed = next;
+        };
+        frame = requestAnimationFrame(move);
+      });
+      return () => {
+        cancelled = true;
+        cancelAnimationFrame(frame);
+      };
+    });
+  });
 
   $effect(() => {
     const ids = view?.decks.flatMap(deck => deck.hero ? [deck.hero.id] : []) ?? [];
@@ -73,24 +166,84 @@
     return () => { current = false; };
   });
 
+  $effect(() => {
+    const viewport = scrollViewport;
+    const anchor = resultsAnchor;
+    if (!viewport || !anchor) {
+      dockedResults = undefined;
+      return;
+    }
+
+    const { topInset, bottomInset } = deckViewportBounds(viewport);
+    const observer = new IntersectionObserver(([entry]) => {
+      if (resultsAnchor !== anchor || scrollViewport !== viewport || !entry.rootBounds) return;
+      const docked = !entry.isIntersecting && entry.boundingClientRect.bottom <= entry.rootBounds.top;
+      if (docked === Boolean(dockedResults)) return;
+
+      const active = document.activeElement;
+      dockedResults = docked ? analysisResultsButton : undefined;
+      if (active?.id !== (docked ? 'deck-results-inline' : 'deck-results-header')) return;
+      void tick().then(() => {
+        if (docked !== Boolean(dockedResults)) return;
+        if (document.activeElement === active || document.activeElement === document.body) {
+          document.getElementById(docked ? 'deck-results-header' : 'deck-results-inline')?.focus({ preventScroll: true });
+        }
+      });
+    }, { root: viewport, rootMargin: `-${topInset}px 0px -${bottomInset}px 0px` });
+    observer.observe(anchor);
+    return () => observer.disconnect();
+  });
+
+  $effect(() => {
+    const viewport = scrollViewport;
+    const layout = deckLayout;
+    if (!viewport || !layout) return;
+    let frame = 0;
+    function measure() {
+      frame = 0;
+      const { top, height } = deckViewportBounds(viewport!);
+      const offset = Math.max(0, layout!.getBoundingClientRect().top - top);
+      listHeight = Math.max(0, height - offset);
+    }
+    function schedule() {
+      if (!frame) frame = requestAnimationFrame(measure);
+    }
+    measure();
+    const observer = new ResizeObserver(schedule);
+    observer.observe(viewport);
+    observer.observe(layout.parentElement!);
+    viewport.addEventListener('scroll', schedule, { passive: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      viewport.removeEventListener('scroll', schedule);
+    };
+  });
+
   function explain(value: unknown) {
     error = String(value instanceof Error ? value.message : value)
       .replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
   }
 
-  async function read(nextColor: Color | '', nextScan: string | null) {
+  async function read(nextColor: Color | '', nextScan = scan) {
     const sequence = ++request;
-    if (shownScanId !== nextScan) {
-      advice = [];
-      shownScanId = nextScan;
-    }
     loading = true;
     error = '';
     try {
       const next = await api.decks(nextColor);
-      if (sequence === request) view = next;
+      if (sequence !== request || nextScan !== scan) return;
+      const previousAnalysis = view?.codexAnalysis;
+      if (next.codexAnalysis?.key !== previousAnalysis?.key) codexOnly = false;
+      if (!activeAnalysis && analysisKey && analysisKey !== next.codexAnalysis?.key) analysisKey = '';
+      // A read started while analysis was saving can return just before the write finishes.
+      view = previousAnalysis?.recommendations.length && next.codexAnalysis?.key === previousAnalysis.key
+        && !next.codexAnalysis.recommendations.length ? { ...next, codexAnalysis: previousAnalysis } : next;
     } catch (value) {
-      if (sequence === request) explain(value);
+      if (sequence === request) {
+        view = null;
+        if (!activeAnalysis) analysisKey = '';
+        explain(value);
+      }
     } finally {
       if (sequence === request) loading = false;
     }
@@ -98,55 +251,70 @@
 
   $effect(() => {
     // Observe corrected scans as well as newly created ones.
-    const currentScan = scan;
-    void read(color, currentScan?.id ?? null);
+    void read(color, scan);
   });
+
+  $effect(() => api.onCodexAdviceProgress?.((progress) => {
+    if (progress.requestId === activeAnalysis?.id) stage = progress.stage;
+  }));
 
   function selectColor(next: Color | '') {
     if (color === next) return;
-    advice = [];
+    codexOnly = false;
     selectedId = '';
     tab = 'missing';
     color = next;
   }
 
-  async function refresh() {
-    refreshing = true;
-    error = '';
-    try {
-      await api.refreshDecks();
-      advice = [];
-      await read(color, scan?.id ?? null);
-    } catch (value) {
-      explain(value);
-    } finally {
-      refreshing = false;
+  function openAnalysis() {
+    if (activeAnalysis) {
+      analysisKey = activeAnalysis.key;
+      return;
     }
+    if (!canAnalyze || loading) return;
+    if (!advice.length && codex.status !== 'connected') return onConnect();
+    if (!api.codexModels || !view?.codexAnalysis) {
+      error = 'Codex 분석 설정을 사용하려면 디딱 PC 앱을 업데이트해 주세요.';
+      return;
+    }
+    error = '';
+    analysisKey = view.codexAnalysis.key;
   }
 
-  async function analyze() {
-    if (!canAnalyze || analyzing) return;
-    if (codex.status !== 'connected') return onConnect();
-    const sequence = ++adviceRequest;
-    analyzing = true;
+  async function analyze(choice: CodexChoice, preference: string) {
+    const key = analysisKey;
+    if (!key || key !== view?.codexAnalysis?.key || activeAnalysis || loading) return;
+    preferredChoice = choice;
+    const id = crypto.randomUUID();
+    activeAnalysis = { id, key, decks: view.decks };
+    stage = api.onCodexAdviceProgress ? 'preparing' : undefined;
     error = '';
     try {
-      const response = await api.codexAdvice(color);
-      if (sequence === adviceRequest) {
-        advice = response;
+      const response = await api.codexAdvice(color, choice, key, preference, id);
+      if (activeAnalysis?.id === id && view?.codexAnalysis?.key === key) {
+        view = { ...view, codexAnalysis: { key, recommendations: response } };
         selectedId = response[0]?.deckId ?? '';
       }
     } catch (value) {
-      if (sequence === adviceRequest) explain(value);
+      if (activeAnalysis?.id === id && !stopping) explain(value);
     } finally {
-      if (sequence === adviceRequest) analyzing = false;
+      if (activeAnalysis?.id === id) {
+        if (view?.codexAnalysis?.key !== key) analysisKey = '';
+        activeAnalysis = undefined;
+        stopping = false;
+      }
     }
   }
 
   async function stop() {
-    ++adviceRequest;
-    analyzing = false;
-    await api.codexStop().catch(explain);
+    if (!activeAnalysis || stopping) return;
+    const { id } = activeAnalysis;
+    stopping = true;
+    try { await api.codexStop(); } catch (value) {
+      if (activeAnalysis?.id !== id) return;
+      stopping = false;
+      explain(value);
+    }
   }
 
   async function open(url: string) {
@@ -159,8 +327,10 @@
 
   onDestroy(() => {
     request++;
-    adviceRequest++;
-    if (analyzing) void api.codexStop().catch(() => {});
+    if (activeAnalysis) {
+      activeAnalysis = undefined;
+      void api.codexStop().catch(() => {});
+    }
   });
 </script>
 
@@ -186,6 +356,131 @@
   {/if}
 {/snippet}
 
+{#snippet detailContents({ selected, tab: visibleTab, lines, note }: Detail, preview = false)}
+  <div class="deck-detail-header" bind:offsetHeight={null, height => { if (!preview && height != null) detailHeaderHeight = height; }}>
+    <div class="deck-overview">
+      {@render cardPreview(selected.hero)}
+      <div class="deck-overview-text">
+        <h2>{selected.name}</h2>
+        <div class="deck-meta">
+          {@render rankBadges(selected)}
+          {#if selected.style}<small>{selected.style}</small>{/if}
+        </div>
+        <p>메인 {50 - selected.mainMissing}/50장 · 디지타마 {selected.eggs - selected.missingEggs}/{selected.eggs}장</p>
+        <div class="deck-references">
+          <button class="text-button" onclick={() => open(selected.url)}>
+            {selected.masterUrl === selected.url ? '마스터 도달 기록' : '덱 출처'} <ArrowUpRight size={13} />
+          </button>
+          {#if selected.masterUrl && selected.masterUrl !== selected.url}
+            <button class="text-button" onclick={() => open(selected.masterUrl!)}>마스터 도달 기록 <ArrowUpRight size={13} /></button>
+          {/if}
+          {#if selected.guide}<button class="text-button" onclick={() => open(selected.guide!)}>원본 가이드 <ArrowUpRight size={13} /></button>{/if}
+        </div>
+      </div>
+      <div class="deck-cost">
+        <span>원본 합성 예상 CP</span>
+        <strong>{format.format(selected.cost.cp)} CP</strong>
+        {#if selected.cost.unknown}<small>{selected.cost.unknown}장 비용 미확인</small>{/if}
+        <span class="adapted-cost">대체 반영 시 <b>{format.format(selected.adaptedCost.cp)} CP</b></span>
+        {#if selected.adaptedCost.unknown}<small>{selected.adaptedCost.unknown}장 비용 미확인</small>{/if}
+      </div>
+    </div>
+
+    {#if note}<div class="deck-advice"><CodexIcon label="Codex 분석" /><p>{note}</p></div>{/if}
+    <div class="result-tabs deck-tabs" aria-label="덱 상세 보기">
+      <button class:current={visibleTab === 'missing'} aria-pressed={visibleTab === 'missing'} onclick={() => tab = 'missing'}>
+        부족 카드 <span>{selected.mainMissing + selected.missingEggs}장</span>
+      </button>
+      <button class:current={visibleTab === 'all'} aria-pressed={visibleTab === 'all'} onclick={() => tab = 'all'}>전체 덱</button>
+      <button class:current={visibleTab === 'sources'} aria-pressed={visibleTab === 'sources'} onclick={() => tab = 'sources'}>획득처</button>
+    </div>
+  </div>
+
+  {#if visibleTab === 'sources'}
+    <div class="deck-sources">
+      {#each selected.sources as source (source.id)}
+        <div class="acquisition">
+          <ProductArt {source} />
+          <div>
+            <strong>{source.id === 'SEC' ? source.name : `${source.id} · ${source.name}`}</strong>
+            <p>{kinds[source.kind]} · {source.kind === 'booster'
+              ? `부족 카드 ${source.missingCards}종 수록` : `부족 카드 최대 ${source.missingCopies}장 · ${source.gems} 디지젬 미션`}</p>
+            <p>{source.remainingCopies ? `대체 후 남는 카드 ${source.remainingCopies}장 관련` : '대체 후보로 충당 가능'}</p>
+            <button class="text-button" onclick={() => open(source.url)}>반다이 공식 안내 <ArrowUpRight size={13} /></button>
+            {#if source.compositionUrl}<button class="text-button composition" onclick={() => open(source.compositionUrl!)}>수록 목록 <ArrowUpRight size={13} /></button>{/if}
+          </div>
+        </div>
+      {:else}
+        <div class="empty"><PackageOpen size={26} /><strong>확인된 획득처가 없습니다</strong></div>
+      {/each}
+    </div>
+  {:else}
+    <div class="deck-lines">
+      {#each lines as line (line.card.id)}
+        <div class="deck-line">
+          <div class="deck-line-info">
+            <button type="button" class="card-detail-trigger deck-line-preview" aria-haspopup="dialog"
+              aria-label={`${line.card.name} ${line.card.id} 상세 보기`}
+              onclick={(event) => showCard(line.card, event.currentTarget)}>
+              <CardArt card={line.card} local={artwork[line.card.id]} />
+              <span>
+                <span class="deck-line-name"><strong>{line.card.name}</strong>{#if line.core}<span>핵심</span>{/if}</span>
+                <small>{line.card.id}{line.egg ? ' · 디지타마' : line.card.level ? ` · Lv.${line.card.level}` : ''}{line.card.rarity ? ` · ${line.card.rarity}` : ''}</small>
+              </span>
+            </button>
+            {#if line.missing || line.substitutes.length}
+              <div class="deck-line-extra">
+                {#if line.missing}
+                  <div class="line-sources">
+                    {#each line.card.sources as source (source.id)}
+                      <button class="text-button" title={source.name} onclick={() => open(source.compositionUrl ?? source.url)}>{source.id} <ArrowUpRight size={12} /></button>
+                    {:else}
+                      <small>획득처 확인 필요</small>
+                    {/each}
+                  </div>
+                {/if}
+                {#if line.substitutes.length}
+                  <div class="substitutes">
+                    <small>보유 대체 카드</small>
+                    {#each line.substitutes as alternative (alternative.card.id)}
+                      <button type="button" class="card-detail-trigger substitute" aria-haspopup="dialog"
+                        aria-label={`${alternative.card.name} ${alternative.card.id} 상세 보기`}
+                        onclick={(event) => showCard(alternative.card, event.currentTarget)}>
+                        <CardArt card={alternative.card} local={artwork[alternative.card.id]} />
+                        <span>
+                          <strong>{alternative.card.name} {alternative.count}장</strong>
+                          <small>{alternative.card.id} · {alternative.basis.join(' · ')}</small>
+                        </span>
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/if}
+          </div>
+          <div class="deck-line-count">
+            <b class:is-missing={line.missing > 0}>{line.missing ? `${line.missing}장 부족` : `${line.owned}/${line.need}장`}</b>
+            {#if line.missing}<small>보유 {line.owned}/{line.need}장</small><small>{line.card.unitCP === null ? 'CP 미확인' : `${format.format(line.card.unitCP * line.missing)} CP`}</small>{/if}
+          </div>
+        </div>
+      {:else}
+        <div class="empty"><strong>원본 덱을 구성할 수 있습니다</strong></div>
+      {/each}
+    </div>
+  {/if}
+  {#if view}
+    <div class="deck-footnote">
+      <button class="text-button" onclick={() => open(view!.sources.crafting)}>일반판 예상 CP 기준 <ArrowUpRight size={12} /></button>
+      <span>·</span><button class="text-button" onclick={() => open(view!.sources.cards)}>카드 자료 <ArrowUpRight size={12} /></button>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet analysisResultsButton(header: boolean)}
+  <button type="button" id={header ? 'deck-results-header' : 'deck-results-inline'}
+    class:workspace-link={header} class:button={!header} class:outline={!header} aria-haspopup="dialog" onclick={openAnalysis}><CodexIcon size={16} /> 분석 결과 보기</button>
+{/snippet}
+
 <div class="deck-workspace">
   <section class="panel deck-toolbar" aria-label="덱 추천 필터와 도구">
     <div class="deck-filter">
@@ -204,29 +499,26 @@
             <Select class="deck-sort" label="덱 정렬" options={sortOptions} bind:value={sort} />
           {/if}
           {#if canManageDecks}
-            <button class="button outline icon-button" aria-label="덱 자료 새로고침" title="덱 자료 새로고침"
-              onclick={refresh} disabled={refreshing || loading || analyzing}>
-              <RefreshCw size={17} class={refreshing ? 'spin' : ''} />
-            </button>
-            {#if analyzing}
-              <button class="button outline" onclick={stop}><CodexIcon /> Codex 분석 중지</button>
+            {#if !analyzing && advice.length && !loading}
+              <div class="deck-results-anchor" bind:this={resultsAnchor} inert={Boolean(dockedResults)}>
+                {@render analysisResultsButton(false)}
+              </div>
             {:else}
-              <button class="button primary" onclick={analyze} disabled={!canAnalyze || loading || refreshing}>
-                <CodexIcon /> {codex.status === 'connected' ? 'Codex로 분석' : 'Codex 연결'}
+              <button class="button" class:outline={analyzing} class:primary={!analyzing}
+                aria-haspopup={analyzing || codex.status === 'connected' ? 'dialog' : undefined}
+                onclick={openAnalysis} disabled={!analyzing && (!canAnalyze || loading)}>
+                <CodexIcon /> {analyzing ? '상태 확인' : codex.status === 'connected' ? 'Codex로 분석' : 'Codex 연결'}
               </button>
             {/if}
           {/if}
         </div>
       {/if}
     </div>
-    {#if error}
+    {#if error && !analysisKey}
       <div class="notice warning" role="alert"><CircleAlert size={17} /><span>{error}</span></div>
     {/if}
     {#if view?.scanId && view.incomplete}
       <div class="notice warning" role="status"><CircleAlert size={17} />스캔이 중간에 끝났거나 검토할 카드가 남아 있어 부족 수량이 크게 표시될 수 있습니다.</div>
-    {/if}
-    {#if canAnalyze && codex.status === 'connected'}
-      <p class="deck-transmission">Codex 분석에는 덱별 부족 수량과 대체 후보가 전송됩니다.</p>
     {/if}
   </section>
 
@@ -242,147 +534,60 @@
       <h2>{loading ? '덱을 비교하는 중' : '이 색상의 덱 자료가 없습니다'}</h2>
     </section>
   {:else}
-    <div class="deck-layout">
+    <div class="deck-layout" bind:this={deckLayout} style:--deck-list-height={listHeight === undefined ? undefined : `${listHeight}px`}>
       <section class="panel deck-list" aria-label="추천 덱 목록">
-        <div class="deck-list-title"><h2>추천 덱</h2><span>{ordered.length}개</span></div>
-        {#each ordered as deck (deck.id)}
-          <div class="deck-choice-row" class:chosen={selected.id === deck.id}>
-            {@render cardPreview(deck.hero)}
-            <button type="button" class="deck-choice" aria-pressed={selected.id === deck.id}
-              onclick={() => { selectedId = deck.id; tab = 'missing'; }}>
-              <span class="deck-choice-text">
-                <strong>{deck.name}</strong>
-                <span class="deck-meta">
-                  {@render rankBadges(deck)}
-                  <small>메인 {50 - deck.mainMissing}/50장</small>
-                </span>
-              </span>
-              {#if advice.some((pick) => pick.deckId === deck.id)}<CodexIcon size={16} label="Codex 추천" />{/if}
+        <div class="deck-list-title">
+          <div class="deck-list-heading">
+            <h2>추천 덱</h2>
+            <span class="deck-list-count">{shownDecks.length}개</span>
+          </div>
+          {#if canManageDecks}
+            <button type="button" class="button outline deck-advice-filter" aria-pressed={codexOnly}
+              disabled={!advice.length} onclick={() => codexOnly = !codexOnly}>
+              <CodexIcon size={13} /> Codex 추천 모아보기
             </button>
-          </div>
-        {/each}
-      </section>
-
-      <section class="panel deck-detail" aria-label="선택한 덱">
-        <div class="deck-overview">
-          {@render cardPreview(selected.hero)}
-          <div class="deck-overview-text">
-            <h2>{selected.name}</h2>
-            <div class="deck-meta">
-              {@render rankBadges(selected)}
-              {#if selected.style}<small>{selected.style}</small>{/if}
-            </div>
-            <p>메인 {50 - selected.mainMissing}/50장 · 디지타마 {selected.eggs - selected.missingEggs}/{selected.eggs}장</p>
-            <div class="deck-references">
-              <button class="text-button" onclick={() => open(selected.url)}>
-                {selected.masterUrl === selected.url ? '마스터 도달 기록' : '덱 출처'} <ArrowUpRight size={13} />
+          {/if}
+        </div>
+        <div class="deck-list-scroll">
+          {#each shownDecks as deck (deck.id)}
+            <div class="deck-choice-row" class:chosen={selected.id === deck.id}>
+              {@render cardPreview(deck.hero)}
+              <button type="button" class="deck-choice" aria-pressed={selected.id === deck.id}
+                onclick={() => { selectedId = deck.id; tab = 'missing'; }}>
+                <span class="deck-choice-text">
+                  <strong>{deck.name}</strong>
+                  <span class="deck-meta">
+                    {@render rankBadges(deck)}
+                    <small>메인 {50 - deck.mainMissing}/50장</small>
+                  </span>
+                </span>
+                {#if adviceNotes.has(deck.id)}<CodexIcon size={16} label="Codex 추천" />{/if}
               </button>
-              {#if selected.masterUrl && selected.masterUrl !== selected.url}
-                <button class="text-button" onclick={() => open(selected.masterUrl!)}>마스터 도달 기록 <ArrowUpRight size={13} /></button>
-              {/if}
-              {#if selected.guide}<button class="text-button" onclick={() => open(selected.guide!)}>원본 가이드 <ArrowUpRight size={13} /></button>{/if}
             </div>
-          </div>
-          <div class="deck-cost">
-            <span>원본 합성 예상 CP</span>
-            <strong>{format.format(selected.cost.cp)} CP</strong>
-            {#if selected.cost.unknown}<small>{selected.cost.unknown}장 비용 미확인</small>{/if}
-            <span class="adapted-cost">대체 반영 시 <b>{format.format(selected.adaptedCost.cp)} CP</b></span>
-            {#if selected.adaptedCost.unknown}<small>{selected.adaptedCost.unknown}장 비용 미확인</small>{/if}
-          </div>
+          {/each}
         </div>
-
-        {#if note}<div class="deck-advice"><CodexIcon label="Codex 분석" /><p>{note}</p></div>{/if}
-        <div class="result-tabs deck-tabs" aria-label="덱 상세 보기">
-          <button class:current={tab === 'missing'} aria-pressed={tab === 'missing'} onclick={() => tab = 'missing'}>
-            부족 카드 <span>{selected.mainMissing + selected.missingEggs}장</span>
-          </button>
-          <button class:current={tab === 'all'} aria-pressed={tab === 'all'} onclick={() => tab = 'all'}>전체 덱</button>
-          <button class:current={tab === 'sources'} aria-pressed={tab === 'sources'} onclick={() => tab = 'sources'}>획득처</button>
-        </div>
-
-        {#if tab === 'sources'}
-          <div class="deck-sources">
-            {#each selected.sources as source (source.id)}
-              <div class="acquisition">
-                <ProductArt {source} />
-                <div>
-                  <strong>{source.id === 'SEC' ? source.name : `${source.id} · ${source.name}`}</strong>
-                  <p>{kinds[source.kind]} · {source.kind === 'booster'
-                    ? `부족 카드 ${source.missingCards}종 수록` : `부족 카드 최대 ${source.missingCopies}장 · ${source.gems} 디지젬 미션`}</p>
-                  <p>{source.remainingCopies ? `대체 후 남는 카드 ${source.remainingCopies}장 관련` : '대체 후보로 충당 가능'}</p>
-                  <button class="text-button" onclick={() => open(source.url)}>반다이 공식 안내 <ArrowUpRight size={13} /></button>
-                  {#if source.compositionUrl}<button class="text-button composition" onclick={() => open(source.compositionUrl!)}>수록 목록 <ArrowUpRight size={13} /></button>{/if}
-                </div>
-              </div>
-            {:else}
-              <div class="empty"><PackageOpen size={26} /><strong>확인된 획득처가 없습니다</strong></div>
-            {/each}
-          </div>
-        {:else}
-          <div class="deck-lines">
-            {#each lines as line (line.card.id)}
-              <div class="deck-line">
-                <div class="deck-line-info">
-                  <button type="button" class="card-detail-trigger deck-line-preview" aria-haspopup="dialog"
-                    aria-label={`${line.card.name} ${line.card.id} 상세 보기`}
-                    onclick={(event) => showCard(line.card, event.currentTarget)}>
-                    <CardArt card={line.card} local={artwork[line.card.id]} />
-                    <span>
-                      <span class="deck-line-name"><strong>{line.card.name}</strong>{#if line.core}<span>핵심</span>{/if}</span>
-                      <small>{line.card.id}{line.egg ? ' · 디지타마' : line.card.level ? ` · Lv.${line.card.level}` : ''}{line.card.rarity ? ` · ${line.card.rarity}` : ''}</small>
-                    </span>
-                  </button>
-                  {#if line.missing || line.substitutes.length}
-                    <div class="deck-line-extra">
-                      {#if line.missing}
-                        <div class="line-sources">
-                          {#each line.card.sources as source (source.id)}
-                            <button class="text-button" title={source.name} onclick={() => open(source.compositionUrl ?? source.url)}>{source.id} <ArrowUpRight size={12} /></button>
-                          {:else}
-                            <small>획득처 확인 필요</small>
-                          {/each}
-                        </div>
-                      {/if}
-                      {#if line.substitutes.length}
-                        <div class="substitutes">
-                          <small>보유 대체 카드</small>
-                          {#each line.substitutes as alternative (alternative.card.id)}
-                            <button type="button" class="card-detail-trigger substitute" aria-haspopup="dialog"
-                              aria-label={`${alternative.card.name} ${alternative.card.id} 상세 보기`}
-                              onclick={(event) => showCard(alternative.card, event.currentTarget)}>
-                              <CardArt card={alternative.card} local={artwork[alternative.card.id]} />
-                              <span>
-                                <strong>{alternative.card.name} {alternative.count}장</strong>
-                                <small>{alternative.card.id} · {alternative.basis.join(' · ')}</small>
-                              </span>
-                            </button>
-                          {/each}
-                        </div>
-                      {/if}
-                    </div>
-                  {/if}
-                </div>
-                <div class="deck-line-count">
-                  <b class:is-missing={line.missing > 0}>{line.missing ? `${line.missing}장 부족` : `${line.owned}/${line.need}장`}</b>
-                  {#if line.missing}<small>보유 {line.owned}/{line.need}장</small><small>{line.card.unitCP === null ? 'CP 미확인' : `${format.format(line.card.unitCP * line.missing)} CP`}</small>{/if}
-                </div>
-              </div>
-            {:else}
-              <div class="empty"><strong>원본 덱을 구성할 수 있습니다</strong></div>
-            {/each}
-          </div>
-        {/if}
-        {#if view}
-          <div class="deck-footnote">
-            <button class="text-button" onclick={() => open(view!.sources.crafting)}>일반판 예상 CP 기준 <ArrowUpRight size={12} /></button>
-            <span>·</span><button class="text-button" onclick={() => open(view!.sources.cards)}>카드 자료 <ArrowUpRight size={12} /></button>
-          </div>
-        {/if}
       </section>
+
+      <section class="panel deck-detail" aria-label="선택한 덱" bind:this={detailPanel}
+        style:--deck-header-height={`${detailHeaderHeight}px`}>
+        {#if displayed}{@render detailContents(displayed)}{/if}
+      </section>
+      {#if measuring && detailPanel}
+        <section class="panel deck-detail deck-detail-probe" bind:this={probe} inert
+          style:inline-size={`${detailPanel.offsetWidth}px`}>
+          {@render detailContents(measuring, true)}
+        </section>
+      {/if}
     </div>
   {/if}
 </div>
+
+{#if (analysisKey || activeAnalysis) && api.codexModels}
+  <CodexAnalysisDialog loadModels={api.codexModels} visible={!!analysisKey} {preferredChoice} {analyzing} {stage} {stopping}
+    scope={color ? colors.find(option => option.id === color)!.name : '전체 색상'} decks={activeAnalysis?.decks ?? view?.decks ?? []}
+    recommendations={advice} {error} onConfirm={analyze} onStop={stop} onClose={() => analysisKey = ''}
+    onSelect={(id) => { selectedId = id; tab = 'missing'; }} />
+{/if}
 
 {#if cardDetail}
   {@const local = artwork[cardDetail.id]}

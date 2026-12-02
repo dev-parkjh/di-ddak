@@ -23,6 +23,10 @@ export type Progress = { label: string; detail: string };
 export type Evidence = { url: string; x: number | null; y: number | null };
 export type Color = 'Red' | 'Blue' | 'Yellow' | 'Green' | 'Black' | 'Purple' | 'White';
 export type CodexStatus = { status: 'unknown' | 'disconnected' | 'waiting' | 'connected' | 'error'; message: string };
+export type CodexModel = { id: string; name: string; efforts: string[]; defaultEffort: string; isDefault: boolean };
+export type CodexChoice = { model: string; effort: string };
+export type CodexAdviceStage = 'preparing' | 'connecting' | 'comparing' | 'saving';
+export type CodexAdviceProgress = { requestId: string; stage: CodexAdviceStage };
 export type Advice = { deckId: string; note: string };
 export type CardEffectSection = { label: string; text: string };
 export type Art = { url: string; credit: string; alternate?: Art; gameEffects?: CardEffectSection[] };
@@ -47,6 +51,7 @@ export type DeckPlan = {
 export type DeckView = {
   scanId: string | null; incomplete: boolean; publishedAt: string | null; fetchedAt: string;
   decks: DeckPlan[]; sources: { meta: string; cards: string; crafting: string; official: string };
+  codexAnalysis?: { key: string; recommendations: Advice[] };
 };
 
 export type Scanner = {
@@ -55,11 +60,13 @@ export type Scanner = {
   refreshDecks(): Promise<void>;
   openDeckSource(url: string): Promise<void>;
   codexStatus(): Promise<CodexStatus>;
+  codexModels?(): Promise<CodexModel[]>;
   codexLogin(): Promise<CodexStatus>;
   codexCancelLogin(): Promise<CodexStatus>;
   codexLogout(): Promise<CodexStatus>;
   onCodexChange(callback: (status: CodexStatus) => void): () => void;
-  codexAdvice(color: Color | ''): Promise<Advice[]>;
+  codexAdvice(color: Color | '', choice: CodexChoice, key: string, preference?: string, requestId?: string): Promise<Advice[]>;
+  onCodexAdviceProgress?(callback: (progress: CodexAdviceProgress) => void): () => void;
   codexStop(): Promise<void>;
   initial(): Promise<{ catalog: Catalog; result: Scan | null }>;
   resetScan(id: string | null): Promise<void>;

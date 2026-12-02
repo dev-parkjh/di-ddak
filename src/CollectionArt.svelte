@@ -40,7 +40,7 @@
       {#await pending then face}
         {#if face}
           <GameCardFace face={gameText ? localizeGameFace(face, gameText, language) : face}
-            {language} assetUrl={gameFaceAsset} title={alt} thumbnail={!detail}
+            language={gameText ? language : 'ko'} assetUrl={gameFaceAsset} title={alt} thumbnail={!detail}
             foilPrintingId={detail ? art.printingId : undefined} {foilEnabled} {onFoilPrepared} onAssetError={() => reject(art)} />
         {/if}
       {/await}
@@ -56,7 +56,7 @@
 </span>
 
 <style>
-  .art-box { display: grid; place-items: center; width: 100%; aspect-ratio: 5 / 7; border-radius: inherit; background: #ecf0f5; overflow: hidden; }
+  .art-box { display: grid; place-items: center; width: 100%; aspect-ratio: 5 / 7; border-radius: inherit; background: var(--art-surface); overflow: hidden; }
   .detail { aspect-ratio: 367 / 512; border-radius: 0; background: transparent; }
   .artwork { display: block; width: 100%; height: 100%; object-fit: contain; }
   .art-unavailable { display: inline-grid; justify-items: center; align-content: center; gap: 7px; color: var(--muted); font-size: 11px; }

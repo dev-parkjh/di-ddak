@@ -7,7 +7,7 @@
 
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { ArrowUpRight, ChevronLeft, ChevronRight, ImageOff, Pencil, X } from '@lucide/svelte';
+  import { ArrowUpRight, Check, ChevronLeft, ChevronRight, ImageOff, Pencil, Share2, X } from '@lucide/svelte';
   import { canonicalCardId } from '../shared/card-data.mjs';
   import { cardPrintings } from '../shared/card-printings.mjs';
   import type { Art, CardEffectSection, PackDropRates, Scan } from './model';
@@ -15,7 +15,7 @@
   import { closeCardDetail, skipCardDetailTransition } from './lib/card-detail-transition';
   import { cardDetail, cardDisplayStats } from './lib/card-details';
   import { collectionPrintingCounts, collectionPrintingQuantity, isOwnedPrintingItem } from './lib/collection-printings';
-  import { cardLanguages, gameCardTexts, gameCardUi, gameRuleSections, visibleRuleText } from './lib/game-card-localization';
+  import { cardLanguages, gameCardDisplayTexts, gameCardUi, gameRuleSections, visibleRuleText } from './lib/game-card-localization';
   import { gameTextWidth } from './lib/game-effect-layout';
   import { printingFace } from './lib/game-faces';
   import CollectionArt from './CollectionArt.svelte';
@@ -25,12 +25,14 @@
   type CardNavigation = { previous?: string; next?: string; select: (key: string) => void };
 
   let { card, trigger, local, gameEffects, quantity, scan = null, coverage = 'none', onReview, navigation, initialPrintingId,
-    prepareMorphTarget, dropRates, onClose }: {
+    onPrintingChange, getShareUrl, prepareMorphTarget, dropRates, onClose }: {
     card: CollectionCard; local?: Art; gameEffects?: CardEffectSection[]; quantity: string; scan?: Scan | null; coverage?: ScanCoverage;
     trigger?: HTMLButtonElement;
     onReview?: (id: string) => void;
     navigation?: CardNavigation;
     initialPrintingId?: string;
+    onPrintingChange?: (id: string) => void;
+    getShareUrl?: () => string;
     prepareMorphTarget?: (cardId: string, printingId?: string) => Promise<HTMLButtonElement | undefined>;
     dropRates?: PackDropRates;
     onClose: () => void;
@@ -47,6 +49,9 @@
   let thumbnailFade: Animation | undefined;
   let sourceRequest = 0;
   let error = $state('');
+  let copyingLink = $state(false);
+  let shareFeedback = $state<'copied' | 'failed'>();
+  let shareTimer: ReturnType<typeof setTimeout> | undefined;
   let selectedPrinting = $state('');
   let identified = $state.raw<Record<number, string>>({});
   let identifying = $state(false);
@@ -55,7 +60,7 @@
   const detail = $derived(cardDetail(card.id));
   const stats = $derived(cardDisplayStats(card.id));
   const printings = $derived(cardPrintings(card.id, { gameLabels: true }).map(printing => ({
-    ...printing, face: printingFace(printing), texts: gameCardTexts(card.id, printing.id)
+    ...printing, face: printingFace(printing), texts: gameCardDisplayTexts(card.id, printing.id)
   })));
   const showPrintings = $derived(printings.length > 1);
   const activePrinting = $derived(printings.find(printing => printing.id === (selectedPrinting || initialPrintingId)) ?? printings[0]);
@@ -63,7 +68,7 @@
     id, label: productLabel(id), rate: productDropRate(card.id, id, activePrinting, dropRates)
   })));
   const hasDropRates = $derived(acquisitionProducts.some(product => typeof product.rate === 'number'));
-  const texts = $derived(activePrinting?.texts ?? gameCardTexts(card.id));
+  const texts = $derived(activePrinting?.texts ?? gameCardDisplayTexts(card.id));
   const languages = $derived((Object.keys(cardLanguages) as CardLanguage[]).filter(language => texts[language]));
   const language = $derived(texts[$preferredCardLanguage] ? $preferredCardLanguage : languages[0] ?? 'ko');
   const localized = $derived(texts[language]);
@@ -93,6 +98,7 @@
     dialog.toggleAttribute('data-morphed-open', document.documentElement.dataset.cardDetailTransition === 'opening');
     dialog.showModal();
     return () => {
+      clearTimeout(shareTimer);
       stopCardSlide();
       setMorphOrigin(undefined);
     };
@@ -141,6 +147,26 @@
     if (option === language) return;
     preferredCardLanguage.set(option);
     if (detailBody) detailBody.scrollTop = 0;
+  }
+
+  function selectPrinting(id: string) {
+    if (closing) return;
+    if (onPrintingChange) onPrintingChange(id);
+    else selectedPrinting = id;
+  }
+
+  async function copyCardLink() {
+    if (!getShareUrl || closing || copyingLink) return;
+    copyingLink = true;
+    clearTimeout(shareTimer);
+    shareFeedback = undefined;
+    let feedback: 'copied' | 'failed' = 'copied';
+    try { await navigator.clipboard.writeText(getShareUrl()); }
+    catch { feedback = 'failed'; }
+    finally { copyingLink = false; }
+    if (!dialog?.isConnected || !dialog.open || closing) return;
+    shareFeedback = feedback;
+    shareTimer = setTimeout(() => shareFeedback = undefined, 3000);
   }
 
   async function openSource(url: string) {
@@ -349,13 +375,21 @@
         </div>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can focus this scrollable region.) -->
         <div class="detail-body" role="region" aria-label="카드 상세 정보" tabindex="0" bind:this={detailBody}>
-          {#if languages.length > 1}
-            <div class="card-languages" role="group" aria-labelledby={languageHeadingId}>
-              <p class="picker-heading" id={languageHeadingId}>언어</p>
-              {#each languages as option (option)}
-                <button type="button" class="language-badge" lang={option} aria-pressed={language === option}
-                  onclick={() => selectLanguage(option)}><span>{cardLanguages[option].label}</span></button>
-              {/each}
+          {#if languages.length > 1 || getShareUrl}
+            <div class="detail-actions">
+              {#if languages.length > 1}
+                <div class="card-languages" role="group" aria-labelledby={languageHeadingId}>
+                  <p class="picker-heading" id={languageHeadingId}>언어</p>
+                  {#each languages as option (option)}
+                    <button type="button" class="language-badge" lang={option} aria-pressed={language === option}
+                      onclick={() => selectLanguage(option)}><span>{cardLanguages[option].label}</span></button>
+                  {/each}
+                </div>
+              {/if}
+              {#if getShareUrl}
+                <button type="button" class="share-card" aria-label="공유 링크 복사" title="공유 링크 복사"
+                  aria-disabled={copyingLink} onclick={copyCardLink}><span><Share2 size={14} aria-hidden="true" /></span></button>
+              {/if}
             </div>
           {/if}
           {#if showPrintings}
@@ -367,7 +401,7 @@
                   <li>
                     <button type="button" class="printing-option" aria-pressed={activePrinting?.id === printing.id}
                       aria-label={`${printing.label} · ${count === null ? '보유 수량 미확인' : '보유 ' + format.format(count) + '장'}`}
-                      onclick={() => { if (!closing) selectedPrinting = printing.id; }}>
+                      onclick={() => selectPrinting(printing.id)}>
                       <span class="printing-preview" class:unowned={count === 0}>
                         {#if printing.face}
                           <span class="printing-surface"><CollectionArt images={[printing.face]} {language} gameText={printing.texts[language]}>
@@ -478,13 +512,23 @@
     </div>
   </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if getShareUrl}
+    <div class="share-status" role="status">
+      {#if shareFeedback && !closing}
+        <p class="share-toast">
+          {#if shareFeedback === 'copied'}<Check size={16} aria-hidden="true" /> 카드 주소가 복사되었습니다.
+          {:else}카드 주소를 복사하지 못했습니다.{/if}
+        </p>
+      {/if}
+    </div>
+  {/if}
 </dialog>
 
 <style>
   .card-dialog {
     width: min(840px, calc(100% - 28px)); height: fit-content; max-height: min(720px, 90dvh); margin: auto; padding: 0;
-    position: fixed; border: 1px solid var(--border); border-radius: 14px;
-    color: var(--ink); background: var(--paper); overflow: hidden;
+    position: fixed; border: 1px solid var(--panel-border); border-radius: 14px;
+    color: var(--ink); background: var(--floating-surface); overflow: hidden;
   }
   .card-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
   .card-dialog.with-printings { width: min(950px, calc(100% - 28px)); }
@@ -494,34 +538,50 @@
     width: min(950px, calc(100% - 2 * (var(--card-step-size) + var(--card-step-gap) + 8px)));
     overflow: visible;
   }
-  .card-dialog::backdrop { background: rgb(17 25 43 / 57%); }
+  .card-dialog::backdrop { background: light-dark(rgb(17 25 43 / 57%), rgb(0 0 0 / 72%)); }
   @media (prefers-reduced-motion: no-preference) {
     .card-dialog[open]:not([data-morphed-open]) { animation: card-dialog-appear 160ms ease-out; }
     .printing-option { transition: background-color 140ms ease, border-color 140ms ease; }
   }
   @keyframes card-dialog-appear { from { opacity: 0; } }
   :global([data-card-detail-transition]) .card-dialog[open] { view-transition-name: card-detail-panel; animation: none; }
-  .detail-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 20px 24px; border-bottom: 1px solid var(--border); }
+  .detail-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 20px 24px; border-bottom: 1px solid var(--section-divider); }
   .detail-header > div { min-width: 0; }
   .detail-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
   .detail-title h2 { font-size: clamp(21px, 4vw, 27px); line-height: 1.2; letter-spacing: -.025em; overflow-wrap: anywhere; }
   .detail-id { color: var(--muted); font-weight: 650; font-size: 13px; font-variant-numeric: tabular-nums; }
   .english-name { margin-top: 4px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-  .card-languages { display: flex; flex-wrap: wrap; column-gap: 6px; margin-bottom: 8px; }
+  .detail-actions { display: flex; align-items: flex-end; gap: 10px; margin-bottom: 8px; }
+  .card-languages { display: flex; flex: 1; flex-wrap: wrap; min-width: 0; column-gap: 6px; }
   .card-languages .picker-heading { flex-basis: 100%; margin-bottom: 1px; }
-  .language-badge {
+  .share-status {
+    position: absolute; z-index: 1; inset-inline: 16px; inset-block-end: 16px;
+    display: flex; justify-content: flex-end; pointer-events: none;
+  }
+  .share-toast {
+    display: flex; align-items: center; gap: 8px; margin: 0; padding: 9px 12px; border-radius: 8px;
+    background: var(--navy); color: white; font-size: 12px; font-weight: 650;
+    box-shadow: 0 4px 14px rgb(17 25 43 / 24%);
+  }
+  .share-toast > :global(svg) { flex: none; }
+  .language-badge, .share-card {
     display: inline-grid; align-items: center; min-height: 28px; padding: 0; border: 0; border-radius: 6px;
     background: none; color: var(--muted); font-size: 11px; font-weight: 650;
   }
-  .language-badge span {
+  .language-badge span, .share-card span {
     display: inline-flex; align-items: center; min-height: 22px;
-    padding-inline: 8px; border: 1px solid var(--border); border-radius: 999px;
+    padding-inline: 8px; border: 1px solid var(--panel-border); border-radius: 999px;
+    background: light-dark(transparent, var(--control-surface));
   }
-  .language-badge:hover span { border-color: var(--accent); color: var(--accent); }
-  .language-badge[aria-pressed="true"] span { border-color: #aeb9e6; background: var(--wash); color: var(--accent); }
-  .language-badge:focus-visible { outline-offset: 1px; }
+  .share-card { flex: none; justify-items: center; min-width: 28px; margin-inline-start: auto; }
+  .share-card span { justify-content: center; width: 22px; padding: 0; }
+  .share-card[aria-disabled="true"] { cursor: wait; }
+  .language-badge:hover span, .share-card:not([aria-disabled="true"]):hover span { border-color: var(--control-hover-border); color: var(--accent); background: light-dark(transparent, var(--hover-surface)); }
+  .language-badge[aria-pressed="true"] span { border-color: var(--accent-border); background: var(--wash); color: var(--accent); }
+  .language-badge:focus-visible, .share-card:focus-visible { outline-offset: 1px; }
   @media (pointer: coarse) {
-    .language-badge { min-height: 44px; }
+    .language-badge, .share-card { min-height: 44px; }
+    .share-card { min-width: 44px; }
   }
   .close-card .icon-button { min-height: 36px; width: 36px; }
   .card-dialog-content {
@@ -556,13 +616,13 @@
   .printing-list li { flex: 0 1 88px; }
   .printing-option {
     display: block; width: 100%; padding: 3px;
-    border: 1px solid var(--border); border-radius: 8px; background: var(--paper); color: var(--ink);
+    border: 1px solid var(--panel-border); border-radius: 8px; background: var(--control-surface); color: var(--ink);
     text-align: center; cursor: pointer;
   }
-  .printing-option:hover { border-color: var(--accent); }
-  .printing-option[aria-pressed="true"] { border-color: var(--accent); background: var(--wash); }
+  .printing-option:hover { border-color: var(--control-hover-border); background: light-dark(var(--paper), var(--hover-surface)); }
+  .printing-option[aria-pressed="true"] { border-color: var(--control-hover-border); background: var(--wash); }
   .printing-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .printing-preview { position: relative; display: grid; place-items: center; height: 44px; overflow: hidden; border-radius: 4px; background: #eef1f5; color: var(--muted); }
+  .printing-preview { position: relative; display: grid; place-items: center; height: 44px; overflow: hidden; border-radius: 4px; background: light-dark(#eef1f5, #282828); color: var(--muted); }
   .printing-preview > :global(svg) { align-self: start; margin-top: 5px; }
   .printing-surface { position: absolute; top: 34%; width: 100%; transform: translateY(-34%); }
   .printing-preview.unowned .printing-surface { opacity: .52; }
@@ -571,7 +631,7 @@
     border-radius: 4px; background: var(--navy); color: white; font-size: 10px; font-weight: 750;
     line-height: 14px; font-variant-numeric: tabular-nums;
   }
-  .printing-count.unknown { background: #e7ebf2; color: #49566c; }
+  .printing-count.unknown { background: light-dark(#e7ebf2, #383838); color: light-dark(#49566c, #dededb); }
   .printing-label {
     position: absolute; inset-inline: 3px; inset-block-end: 3px;
     color: white; font-size: 10px; line-height: 1.1; font-weight: 750; overflow-wrap: anywhere;
@@ -582,35 +642,18 @@
   .detail-body {
     display: flex; flex-direction: column; min-width: 0; min-height: 0; contain: size;
     margin: -4px; padding: 4px; overflow: hidden auto; overscroll-behavior-y: contain;
-    scrollbar-width: thin; scrollbar-gutter: stable;
+    scrollbar-gutter: stable;
   }
   .detail-body > * { flex: none; }
   .detail-body:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  @media (hover: hover) and (forced-colors: none) {
-    .detail-body { --scroll-thumb: transparent; scrollbar-color: var(--scroll-thumb) transparent; }
-    .detail-body:is(:hover, :focus-visible, :has(:focus-visible)) { --scroll-thumb: #7c899e; }
-    @supports selector(::-webkit-scrollbar) {
-      .detail-body {
-        --scroll-track-width: 4px;
-        --scroll-track-gap: 8px;
-        /* Fit the scrollbar and its gap inside the popup's existing right padding. */
-        margin-inline-end: calc(0px - var(--scroll-track-width) - var(--scroll-track-gap));
-        padding-inline-end: var(--scroll-track-gap);
-        scrollbar-width: auto; scrollbar-color: auto;
-      }
-      .detail-body::-webkit-scrollbar { width: var(--scroll-track-width); }
-      .detail-body::-webkit-scrollbar-track { background: transparent; }
-      .detail-body::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 999px; }
-    }
-  }
   .card-metrics { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; color: var(--ink); }
-  .card-metrics > div { display: grid; align-content: start; gap: 4px; padding: 7px 9px; border-radius: 6px; background: #eef1f5; }
+  .card-metrics > div { display: grid; align-content: start; gap: 4px; padding: 7px 9px; border-radius: 6px; background: light-dark(#eef1f5, #3a3a3a); }
   .card-metrics dt { font-size: 11px; color: var(--muted); }
   .card-metrics dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; margin: 0; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
   .evolution-origin { display: inline-flex; gap: 4px; align-items: center; font-size: 11px; font-weight: 550; }
   .detail-badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
-  .badge { display: inline-flex; align-items: center; gap: 6px; min-height: 25px; padding: 3px 9px; border-radius: 6px; background: #eef1f5; color: #35445d; font-size: 12px; font-weight: 650; }
-  .color-badge { background: var(--paper); box-shadow: inset 0 0 0 1px var(--border); }
+  .badge { display: inline-flex; align-items: center; gap: 6px; min-height: 25px; padding: 3px 9px; border-radius: 6px; background: light-dark(#eef1f5, #3a3a3a); color: light-dark(#35445d, #dededb); font-size: 12px; font-weight: 650; }
+  .color-badge { background: var(--control-surface); box-shadow: inset 0 0 0 1px var(--panel-border); }
   .quantity-badge { background: var(--navy); color: white; font-variant-numeric: tabular-nums; }
   .quantity-edit { border: 0; }
   .quantity-edit:hover, .quantity-edit:focus-visible { background: var(--accent-hover); }
@@ -627,20 +670,20 @@
   .effects p { margin: 0; font-size: 14px; line-height: 1.8; white-space: pre-line; overflow-wrap: anywhere; }
   .effects p:lang(en) { line-height: 1.68; }
   .game-effect-chip {
-    --effect-chip-fill: #eef1f6;
-    --effect-chip-rim: #dae1ed;
+    --effect-chip-fill: light-dark(#eef1f6, #363636);
+    --effect-chip-rim: light-dark(#dae1ed, #555553);
     position: relative; isolation: isolate; display: inline-block; max-inline-size: 100%;
-    margin-inline: .14em; padding: 2px .56em; color: #42536b;
+    margin-inline: .14em; padding: 2px .56em; color: light-dark(#42536b, #dededb);
     font-size: .88em; font-weight: 700; line-height: 1.35;
   }
   .game-effect-chip[data-effect-mark="000000"] {
-    --effect-chip-fill: #fff0e4; --effect-chip-rim: #f0d4be; color: #82451f;
+    --effect-chip-fill: light-dark(#fff0e4, #40332a); --effect-chip-rim: light-dark(#f0d4be, #674e3b); color: light-dark(#82451f, #f1c6a5);
   }
   .game-effect-chip[data-effect-mark="000001"] {
-    --effect-chip-fill: #edf2ff; --effect-chip-rim: #ccd8f0; color: #334b79;
+    --effect-chip-fill: light-dark(#edf2ff, #303644); --effect-chip-rim: light-dark(#ccd8f0, #4e5a70); color: light-dark(#334b79, #cbd7e8);
   }
   .game-effect-chip[data-effect-mark="000002"] {
-    --effect-chip-fill: #f8eaf3; --effect-chip-rim: #e9cfe0; color: #743f64;
+    --effect-chip-fill: light-dark(#f8eaf3, #3b3140); --effect-chip-rim: light-dark(#e9cfe0, #604a65); color: light-dark(#743f64, #decce6);
   }
   .game-effect-chip svg {
     position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; pointer-events: none;
@@ -666,7 +709,7 @@
   .detail-products li { display: flex; align-items: center; gap: 8px; }
   .product-badge { min-width: 0; overflow-wrap: anywhere; }
   .product-rate { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .error { margin: 0 23px 16px; color: #89450b; font-size: 13px; }
+  .error { margin: 0 23px 16px; color: light-dark(#89450b, #e7c38f); font-size: 13px; }
   @media (max-width: 600px) {
     .card-dialog.with-navigation { --card-step-gap: 4px; }
     .detail-header { padding: 14px 16px; }

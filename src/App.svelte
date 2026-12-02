@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, type Snippet } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import {
-    ArrowUpRight, Camera, Check, CircleAlert, CircleQuestionMark, ClipboardCheck, Database,
-    Layers2, Maximize2, Minimize2, PanelLeft, Play, Plug, RefreshCw, ScanLine, Smartphone, Trash2, X
+    ArrowUpRight, Camera, Check, CircleAlert, CircleQuestionMark, ClipboardCheck, GalleryHorizontalEnd,
+    Layers2, ListChecks, Maximize2, Minimize2, Moon, PanelLeft, Play, Plug, RefreshCw, ScanLine, Smartphone, Sun, Trash2, X
   } from '@lucide/svelte';
   import CodexIcon from './components/CodexIcon.svelte';
   import CollectionExplorer from './CollectionExplorer.svelte';
@@ -13,8 +13,11 @@
   import Select from './Select.svelte';
   import WorkspaceHeader from './WorkspaceHeader.svelte';
   import { canonicalCardId } from '../shared/card-data.mjs';
-  import { cardPrintings } from '../shared/card-printings.mjs';
+  import { cardPrintings, validPrinting } from '../shared/card-printings.mjs';
   import { enrichCollection, type ScanCoverage, type Scope } from './lib/collection-catalog';
+  import { collectionViewUrl, emptyCollectionView, readCollectionView } from './lib/collection-url';
+  import { trackScrollbarActivity } from './lib/scrollbars';
+  import { readTheme, setTheme } from './lib/theme';
   import type { Catalog, CodexStatus, Device, Evidence, Item, Progress, Scan } from './model';
 
   const api = window.scanner;
@@ -30,6 +33,9 @@
   let animatePageChange = $state(false);
   let workspaceExpanded = $state(false);
   let widthTooltipDismissed = $state(false);
+  let theme = $state(readTheme());
+  const systemDark = new MediaQuery('(prefers-color-scheme: dark)');
+  const darkMode = $derived(theme === null ? systemDark.current : theme === 'dark');
   let sidebarCollapsed = $state(readSidebarCollapsed());
   const workspaceWidthHint = $derived(workspaceExpanded ? '축소' : '확대');
   let galleryLayoutWidth = $state(0);
@@ -38,8 +44,10 @@
   let compactScrollViewport = $state<HTMLDivElement>();
   let contentScrollViewport = $state<HTMLDivElement>();
   const scrollViewport = $derived(splitWorkspace.current ? contentScrollViewport : compactScrollViewport);
-  let scope = $state<Scope>('all');
+  let collectionView = $state(readCollectionView(new URLSearchParams(window.location.search)));
+  let collectionReady = $state(false);
   let scopeDocked = $state(false);
+  let dockedDeckResults = $state<Snippet<[boolean]>>();
   const sidebarToggleLabel = $derived(sidebarCollapsed ? '왼쪽 패널 펼치기' : '왼쪽 패널 접기');
   let codex = $state<CodexStatus>({ status: 'unknown', message: '' });
   let accountOpen = $state(false);
@@ -71,7 +79,7 @@
   let scanHelpDialog = $state<HTMLDialogElement>();
   let reviewDialog = $state<HTMLDialogElement>();
   let reviewClose = $state<HTMLButtonElement>();
-  let reviewHeading = $state<HTMLHeadingElement>();
+  let reviewCardInput = $state<HTMLInputElement>();
   let reviewOpen = $state(false);
   let selected: Item | null = $state(null);
   let evidence: Evidence | null = $state(null);
@@ -102,17 +110,37 @@
   const coverage: ScanCoverage = $derived(!result ? 'none'
     : result.mode === 'device' && result.captureComplete && !hasPending && !result.warning ? 'complete' : 'partial');
   const collection = $derived(enrichCollection(cards, coverage));
+  const scope = $derived(coverage === 'none' ? 'all' : collectionView.scope);
   const scopeCounts = $derived.by(() => {
     const owned = collection.filter(card => (card.quantity ?? 0) > 0).length;
     return { all: collection.length, owned, missing: collection.length - owned };
   });
-  const scopeSession = $derived(page === 'collection' ? result?.id ?? 'catalog' : null);
+  let previousScanId: string | null | undefined;
+  $effect.pre(() => {
+    if (!collectionReady) return;
+    const scanId = result?.id ?? null;
+    if (previousScanId !== undefined && scanId !== previousScanId) {
+      collectionView = emptyCollectionView();
+      scopeDocked = false;
+    }
+    previousScanId = scanId;
+  });
 
   $effect.pre(() => {
-    void scopeSession;
-    scope = 'all';
-    scopeDocked = false;
+    if (!collectionReady) return;
+    if (coverage === 'none' && collectionView.scope !== 'all') collectionView.scope = 'all';
+    const { cardId, printingId } = collectionView;
+    if (cardId && !collection.some(card => card.id === cardId)) collectionView.cardId = '';
+    if (printingId && (!collectionView.cardId || !validPrinting(cardId, printingId))) collectionView.printingId = '';
   });
+
+  $effect(() => {
+    if (!collectionReady) return;
+    const href = window.location.href;
+    const url = collectionViewUrl(href, collectionView);
+    if (url.href !== href) window.history.replaceState(window.history.state, '', url);
+  });
+
   const reviewItems = $derived(reviewCardId
     ? (result?.items ?? []).filter(item => canonicalCardId(item.id ?? '') === reviewCardId)
     : allEvidence ? result?.items ?? [] : pending);
@@ -208,20 +236,20 @@
     if (id === result?.id) { savedDraft = draft; savedFrames = frames; }
   }
 
-  async function refreshCatalog(quiet = false) {
+  async function refreshCatalog() {
     if (readingCatalog || savingReview || resettingScan) return;
     readingCatalog = true;
     try {
       catalog = await api.refreshCatalog();
       result = (await api.initial()).result;
-      if (!quiet) feedback = '공식 카드 카탈로그를 갱신했습니다.';
-    } catch (value) {
-      if (!quiet) report(value);
+    } catch {
+      // Keep startup usable when the official site is unavailable.
     } finally {
       readingCatalog = false;
     }
   }
 
+  onMount(trackScrollbarActivity);
   onMount(() => {
     const disconnect = api.onProgress((event) => { progress = event; });
     const stopAccount = api.onCodexChange((state) => { codex = state; });
@@ -231,6 +259,7 @@
         const initial = await api.initial();
         catalog = initial.catalog;
         result = initial.result;
+        collectionReady = true;
         await checkSavedFrames();
         if (localWeb) {
           const { currentLocalJob, resumeLocalScan } = await import('./local-bridge');
@@ -241,10 +270,11 @@
             finally { busy = false; progress = null; }
           }
         }
-        if (desktop && !catalog.officialCount) void refreshCatalog(true);
+        if (desktop && !catalog.officialCount) void refreshCatalog();
       } catch (value) {
         report(value);
       } finally {
+        collectionReady = true;
         initializing = false;
       }
       if (canUseDevice) void refreshDevices();
@@ -265,6 +295,9 @@
 
   function changePage(next: typeof page) {
     if (page !== next) {
+      collectionView = emptyCollectionView();
+      scopeDocked = false;
+      dockedDeckResults = undefined;
       animatePageChange = true;
       page = next;
       scrollViewport?.scrollTo({ top: 0 });
@@ -273,7 +306,7 @@
   }
 
   function changeScope(next: Scope) {
-    scope = next;
+    collectionView.scope = next;
   }
 
   function dockScope(next: boolean) {
@@ -334,8 +367,8 @@
         : nextMode === 'confirm' ? api.confirmSavedList(serial) : api.retry());
       if (next) {
         result = next;
-        clearReviewSelection();
         allEvidence = false;
+        void selectReviewItem(reviewDialog?.open ? firstReviewItem() : undefined);
       }
     } catch (value) {
       report(value);
@@ -382,10 +415,23 @@
   }
 
   function openReview(cardId = '') {
-    if (!reviewDialog || reviewDialog.open) return;
+    if (!reviewDialog || reviewDialog.open || reviewOpen) return;
     reviewCardId = cardId;
     reviewDialog.showModal();
+    reviewDialog.scrollTop = 0;
     reviewOpen = true;
+    void selectReviewItem(firstReviewItem());
+  }
+
+  function firstReviewItem() {
+    return reviewItems.find(item => !item.excluded) ?? reviewItems[0];
+  }
+
+  function changeReviewFilter(event: Event & { currentTarget: HTMLInputElement }) {
+    allEvidence = event.currentTarget.checked;
+    if (!reviewItems.some(item => item.index === selected?.index)) {
+      void selectReviewItem(firstReviewItem());
+    }
   }
 
   function clearReviewSelection() {
@@ -404,12 +450,12 @@
     if (!scoped && !hasPending) summaryHeading?.focus({ preventScroll: true });
   }
 
-  function dismissReviewItem() {
-    clearReviewSelection();
-    if (reviewDialog?.open) reviewClose?.focus({ preventScroll: true });
-  }
-
-  async function showEvidence(item: Item) {
+  async function selectReviewItem(item: Item | undefined, moveFocus = false) {
+    if (!item) {
+      clearReviewSelection();
+      if (moveFocus) reviewClose?.focus({ preventScroll: true });
+      return;
+    }
     const request = ++evidenceRequest;
     selected = item;
     evidence = null;
@@ -418,8 +464,8 @@
     reviewPrinting = item.printingId ?? '';
     reviewQuantity = item.quantity ?? undefined;
     await tick();
-    if (request !== evidenceRequest) return;
-    reviewHeading?.focus();
+    if (request !== evidenceRequest || !reviewDialog?.open) return;
+    if (moveFocus) reviewCardInput?.focus();
     try {
       const image = await api.evidence(item.index);
       if (request === evidenceRequest) evidence = image;
@@ -432,6 +478,8 @@
 
   async function review(excluded: boolean) {
     if (!selected || reviewBusy) return;
+    const item = selected;
+    const request = evidenceRequest;
     savingReview = true;
     error = ''; feedback = '';
     try {
@@ -439,9 +487,12 @@
         throw new Error('카드 번호와 보유 수량을 입력해 주세요.');
       }
       const printingId = availablePrintings.some(printing => printing.id === reviewPrinting)
-        ? reviewPrinting : selected.printingId === undefined ? undefined : null;
-      result = await api.review(selected.index, { id: reviewId, quantity: reviewQuantity ?? 0, excluded, printingId });
-      dismissReviewItem();
+        ? reviewPrinting : item.printingId === undefined ? undefined : null;
+      result = await api.review(item.index, { id: reviewId, quantity: reviewQuantity ?? 0, excluded, printingId });
+      if (reviewDialog?.open && request === evidenceRequest) {
+        const updatedItem = reviewItems.find(entry => entry.index === item.index);
+        void selectReviewItem(updatedItem ?? firstReviewItem(), true);
+      }
       feedback = excluded ? '해당 항목을 보유 카드 집계에서 제외했습니다.' : '보유 카드 집계를 수정했습니다.';
     } catch (value) {
       report(value);
@@ -476,7 +527,7 @@
   }
 }} />
 
-<div class="workspace-shell" class:collection-panel-open={!sidebarCollapsed}
+<div class="workspace-shell" class:collection-panel-open={!sidebarCollapsed} class:deck-page={page === 'decks'}
   style:--workspace-header-height={`${headerHeight}px`}>
 <header class="topbar" class:mac-titlebar={api.platform === 'darwin'} class:overlay-titlebar={desktop && api.platform !== 'darwin'}
   bind:offsetHeight={headerHeight}>
@@ -490,16 +541,33 @@
       <div class="brand"><span class="brand-icon"><Layers2 size={17} strokeWidth={2.2} /></span><span class="brand-name">디딱</span></div>
     </div>
     <nav class="workspace-links" aria-label="작업 공간">
-      <button aria-current={page === 'collection' ? 'page' : undefined} onclick={() => changePage('collection')}>카드풀</button>
-      <button aria-current={page === 'decks' ? 'page' : undefined} onclick={() => changePage('decks')}>덱 추천</button>
+      <button type="button" class="workspace-link" aria-current={page === 'collection' ? 'page' : undefined} onclick={() => changePage('collection')}>
+        <GalleryHorizontalEnd size={15} aria-hidden="true" />
+        카드풀
+      </button>
+      <button type="button" class="workspace-link" aria-current={page === 'decks' ? 'page' : undefined} onclick={() => changePage('decks')}>
+        <ListChecks size={15} aria-hidden="true" />
+        덱 추천
+      </button>
       {#if page === 'collection'}
-        <div class="header-collection-scope" class:docked={scopeDocked} inert={!scopeDocked}>
+        <div class="header-dock" class:docked={scopeDocked} inert={!scopeDocked}>
           <span class="header-scope-divider" aria-hidden="true">|</span>
           <CollectionScope {scope} counts={scopeCounts} hasHoldings={coverage !== 'none'} onChange={changeScope} header />
+        </div>
+      {:else if dockedDeckResults}
+        <div class="header-dock docked">
+          <span class="header-scope-divider" aria-hidden="true">|</span>
+          {@render dockedDeckResults(true)}
         </div>
       {/if}
     </nav>
     <div class="topbar-end">
+      <button type="button" class="theme-toggle" aria-label="다크 모드" aria-pressed={darkMode}
+        title={darkMode ? '라이트 모드로 전환' : '다크 모드로 전환'}
+        onclick={() => { theme = darkMode ? 'light' : 'dark'; setTheme(theme); }}>
+        {#if darkMode}<Sun size={17} aria-hidden="true" />
+        {:else}<Moon size={17} aria-hidden="true" />{/if}
+      </button>
       <div class="workspace-width-control" class:tooltip-dismissed={widthTooltipDismissed}>
         <button type="button" class="workspace-width-toggle" aria-label="본문 전체 너비"
           aria-pressed={workspaceExpanded} aria-controls="workspace-content" aria-describedby="workspace-width-tooltip"
@@ -576,7 +644,7 @@
                 <div><dt>카드 종류</dt><dd>{result ? number.format(cards.length) : '—'}{#if result}<small>종</small>{/if}</dd></div>
                 <div><dt>총 보유 수량</dt><dd>{result ? number.format(total) : '—'}{#if result}<small>장</small>{/if}</dd></div>
                 {#if hasPending}
-                  <div><dt>확인 필요</dt><dd class="has-pending">{number.format(pending.length)}<small>건</small></dd></div>
+                  <div><dt>확인 필요</dt><dd>{number.format(pending.length)}<small>건</small></dd></div>
                 {/if}
               </dl>
 
@@ -599,7 +667,7 @@
 
         <div class="collection-panel-slot scan-controls-slot" inert={sidebarCollapsed}>
           <div class="collection-panel-content">
-            <aside class="sidebar" id="scan-sidebar" aria-label="스캔과 카탈로그">
+            <aside class="sidebar" id="scan-sidebar" aria-label="스캔 설정">
               <section class="panel controls" aria-labelledby="scan-title">
                 <div class="section-title">
                   <div class="section-icon"><ScanLine size={19} /></div>
@@ -669,18 +737,6 @@
                   <button class="text-button" disabled={reviewBusy} onclick={() => start('retry')}><RefreshCw size={14} /> 중단된 촬영 분석하기</button>
                 {/if}
               </section>
-
-              <section class="panel catalog" aria-labelledby="catalog-title">
-                <div class="section-title">
-                  <div class="section-icon"><Database size={17} /></div>
-                  <h2 id="catalog-title">카드 카탈로그</h2>
-                  {#if desktop}<button class="icon-button catalog-sync" aria-label="공식 카탈로그 갱신" title="공식 카탈로그 갱신" onclick={() => refreshCatalog()} disabled={readingCatalog || savingReview || resettingScan}>
-                    <RefreshCw size={16} class={readingCatalog ? 'spin' : ''} />
-                  </button>{/if}
-                </div>
-                <p>{readingCatalog && !catalog.officialCount ? '공식 배출표를 가져오는 중' : catalog.officialCount ? `공식 배출표 · ${number.format(catalog.officialCount)}종` : '공식 배출표 연결 대기'}</p>
-                {#if catalog.count > catalog.officialCount}<p>추가 자료 · {number.format(catalog.count - catalog.officialCount)}종</p>{/if}
-              </section>
             </aside>
           </div>
         </div>
@@ -703,13 +759,14 @@
         {#key page}
           <div class:workspace-page-enter={animatePageChange}>
             {#if page === 'decks'}
-              <DeckWorkspace scan={result} {coverage} {codex} dropRates={catalog.dropRates} onScan={sidebarCollapsed ? showScanControls : undefined}
-                onConnect={() => { if (!accountOpen) accountPanel(); }} onReview={openReview} />
+              <DeckWorkspace scan={result} {coverage} {codex} {scrollViewport} dropRates={catalog.dropRates} onScan={sidebarCollapsed ? showScanControls : undefined}
+                bind:dockedResults={dockedDeckResults} onConnect={() => { if (!accountOpen) accountPanel(); }} onReview={openReview} />
             {:else}
               <section class="panel collection-gallery" aria-label="카드 갤러리">
                 {#key result?.id}
                   <CollectionExplorer {collection} scan={result} {coverage} dropRates={catalog.dropRates} onReview={openReview} layoutWidth={galleryLayoutWidth}
-                    {scope} {scopeCounts} {scopeDocked} {scrollViewport} onScopeChange={changeScope} onDockChange={dockScope}
+                    bind:view={collectionView} ready={collectionReady} {scope} {scopeCounts} {scopeDocked} {scrollViewport}
+                    onScopeChange={changeScope} onDockChange={dockScope}
                     emptyHint={hasPending ? '검토 대기에서 카드 번호와 수량을 확인하세요.'
                     : canUseDevice ? '휴대폰의 카드 목록을 스캔하면 보유 카드가 표시됩니다.' : 'PC의 Chrome이나 Edge에서 휴대폰을 연결해 카드 목록을 스캔하세요.'} />
                 {/key}
@@ -812,18 +869,13 @@
       <div class="review">
         {#if !reviewCardId && result && (result.items.length || canRetry)}
           <div class="review-tools">
-            <label><input type="checkbox" bind:checked={allEvidence} /> 모든 카드 항목 보기</label>
+            <label><input type="checkbox" checked={allEvidence} onchange={changeReviewFilter} disabled={reviewBusy} /> 모든 카드 항목 보기</label>
             {#if canRetry}<button class="button outline" onclick={() => start('retry')} disabled={reviewBusy}><RefreshCw size={15} /> 저장된 이미지 다시 분석</button>{/if}
             {#if desktop && canConfirm}<button class="button outline" onclick={() => start('confirm')} disabled={reviewBusy || !ready}>미확인 카드만 상세 확인</button>{/if}
           </div>
         {/if}
         {#if selected}
-          <div class="review-detail">
-            <div class="review-heading">
-              <h3 tabindex="-1" bind:this={reviewHeading}>카드 항목 {selected.index}</h3>
-              <button class="icon-button" aria-label="검토 항목 닫기" onclick={dismissReviewItem}><X size={17} /></button>
-            </div>
-            {#if readingEvidence}<p>캡처 불러오는 중</p>{/if}
+          <form class="review-editor" onsubmit={(event) => { event.preventDefault(); void review(false); }}>
             {#if evidence}
               <div class="evidence">
                 <img src={evidence.url} alt="인식 근거가 된 알리시온 캡처" />
@@ -831,31 +883,41 @@
                   <span style:left={`${evidence.x * 100}%`} style:top={`${evidence.y * 100}%`} class="pin"></span>
                 {/if}
               </div>
-            {:else if localWeb && !readingEvidence}
-              <p>이 PC에 저장된 해당 항목의 캡처가 없습니다.</p>
-            {:else if usb && !readingEvidence}
-              <p>이 브라우저에 저장된 해당 항목의 캡처가 없습니다.</p>
+            {:else}
+              <p class="review-evidence-status" role="status">{readingEvidence ? '캡처 불러오는 중' : '저장된 캡처가 없습니다.'}</p>
             {/if}
-            <form onsubmit={(event) => { event.preventDefault(); void review(false); }}>
-              <label>카드 번호<input type="text" bind:value={reviewId} oninput={() => reviewPrinting = ''} placeholder="예시 BT4-001" required /></label>
+            <div class="review-fields">
+              <label>카드 번호<input type="text" bind:this={reviewCardInput} bind:value={reviewId} oninput={() => reviewPrinting = ''} placeholder="예시 BT4-001" disabled={reviewBusy} required /></label>
               {#if availablePrintings.length > 1}
-                <Select label="판본" options={printingOptions} bind:value={reviewPrinting} />
+                <Select label="판본" labelPlacement="above" options={printingOptions} bind:value={reviewPrinting} disabled={reviewBusy} />
               {/if}
-              <label>보유 수량<input type="number" bind:value={reviewQuantity} min="0" max="9999" required /></label>
-              <button type="submit" class="button primary" disabled={reviewBusy}>저장</button>
-              <button type="button" class="button outline" onclick={() => review(true)} disabled={reviewBusy}>집계 제외</button>
-            </form>
-          </div>
+              <div class="review-quantity">
+                <label>보유 수량<input type="number" bind:value={reviewQuantity} min="0" max="9999" disabled={reviewBusy} required /></label>
+                <button type="button" class="button outline icon-button review-exclude" aria-label="집계 제외" title="집계 제외"
+                  onclick={() => review(true)} disabled={reviewBusy || selected.excluded}>
+                  <Trash2 size={17} aria-hidden="true" />
+                </button>
+              </div>
+              {#if selected.excluded || selected.reason || !selected.analyzed}
+                <p>{selected.excluded ? '집계 제외됨' : selected.reason || '분석 대기'}</p>
+              {/if}
+            </div>
+            <button type="submit" class="button primary review-save" disabled={reviewBusy}>저장</button>
+          </form>
         {/if}
-        {#each reviewItems as item (item.index)}
-          {@const printing = item.printingId ? cardPrintings(item.id ?? '').find(entry => entry.id === item.printingId) : undefined}
-          <button class="review-row" class:selected={selected?.index === item.index} onclick={() => showEvidence(item)} disabled={reviewBusy}>
-            <span><b>{item.id ?? `항목 ${item.index}`}</b><small>{item.excluded ? '집계 제외됨' : item.reason || (item.analyzed ? `보유 ${item.quantity ?? '—'}장` : '분석 대기')}{printing ? ' · ' + printing.label : ''}</small></span>
-            <span>{desktop || localWeb || savedFrames ? '캡처 확인' : '항목 수정'} <ArrowUpRight size={14} /></span>
-          </button>
-        {:else}
+        {#if !reviewItems.length}
           <div class="empty"><span class="empty-icon"><Check size={26} /></span><strong>검토할 항목이 없습니다</strong></div>
-        {/each}
+        {:else if reviewItems.length > 1}
+          {#each reviewItems as item (item.index)}
+            {@const active = selected?.index === item.index}
+            {@const printing = item.printingId ? cardPrintings(item.id ?? '').find(entry => entry.id === item.printingId) : undefined}
+            <button class="review-row" class:selected={active} aria-current={active ? 'true' : undefined}
+              onclick={() => selectReviewItem(item, true)} disabled={reviewBusy || active}>
+              <span><b>{!reviewCardId && item.id ? item.id : `항목 ${item.index}`}</b><small>{item.excluded ? '집계 제외됨' : item.reason || (item.analyzed ? `보유 ${item.quantity ?? '—'}장` : '분석 대기')}{printing ? ' · ' + printing.label : ''}</small></span>
+              <span>{active ? '편집 중' : '항목 수정'}</span>
+            </button>
+          {/each}
+        {/if}
       </div>
     {/if}
   </dialog>

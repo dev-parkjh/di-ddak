@@ -1,7 +1,10 @@
 import { mount } from 'svelte';
 import '@fontsource-variable/dm-sans';
 import App from './App.svelte';
+import { applyTheme, readTheme } from './lib/theme';
 import './app.css';
+
+applyTheme(readTheme());
 
 async function start() {
   if (!window.scanner) {
