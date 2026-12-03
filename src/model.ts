@@ -16,8 +16,9 @@ export type Item = {
   x?: number; y?: number; reviewed?: boolean; printingId?: string | null;
 };
 export type Scan = {
-  id: string; createdAt: string; mode: 'device' | 'import'; pages: number;
-  captureComplete: boolean; stitched?: string; captureFrames?: { file: string; offset: number }[]; warning?: string; items: Item[]; cards: Card[];
+  id: string; createdAt: string; mode: 'device' | 'import' | 'manual'; pages: number;
+  manualQuantities?: Record<string, number>;
+  captureComplete: boolean; stitched?: string; mosaicLayoutVersion?: number; captureFrames?: { file: string; offset: number }[]; warning?: string; items: Item[]; cards: Card[];
 };
 export type Progress = { label: string; detail: string };
 export type Evidence = { url: string; x: number | null; y: number | null };
@@ -93,6 +94,7 @@ export type Scanner = {
   evidence(index: number): Promise<Evidence | null>;
   identifyPrintings?(scanId: string, cardId: string): Promise<Record<number, string>>;
   review(index: number, patch: { id: string; quantity: number; excluded: boolean; printingId?: string | null }): Promise<Scan>;
+  setCardQuantity(scanId: string | null, cardId: string, quantity: number): Promise<Scan>;
   openCaptures(): Promise<void>;
   openStitched(): Promise<void>;
   export(format: 'csv' | 'json'): Promise<boolean>;

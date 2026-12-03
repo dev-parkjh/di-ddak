@@ -1,6 +1,6 @@
 import snapshot from '../data/decks.json';
-import { CARD_ID } from '../shared/card-data.mjs';
-import { collection } from '../shared/collection.mjs';
+import { CARD_ID, canonicalCardId } from '../shared/card-data.mjs';
+import { collection, manualCardId } from '../shared/collection.mjs';
 import { reviewedPrinting, validPrinting } from '../shared/card-printings.mjs';
 import type { Card, Item, Scan, Scanner } from './model';
 
@@ -52,20 +52,28 @@ function readCard(value: unknown): Card {
   };
 }
 
-function aggregate(items: Item[], labels: Card[]) {
+export function aggregate(scan: Pick<Scan, 'items' | 'manualQuantities'>, labels: Card[]) {
   // An export can include localized or supplemental cards absent from this site's snapshot.
   const catalog = { cards: [...snapshot.official.cards, ...labels] };
-  return collection({ items }, catalog) as Card[];
+  return collection(scan, catalog) as Card[];
 }
 
 export function parseWebScan(value: unknown): Scan {
   if (!object(value) || typeof value.id !== 'string' || !value.id || typeof value.createdAt !== 'string'
       || !Number.isFinite(Date.parse(value.createdAt)) || !Array.isArray(value.items)
-      || (value.mode !== 'device' && value.mode !== 'import') || !nonnegative(value.pages)
+      || (value.mode !== 'device' && value.mode !== 'import' && value.mode !== 'manual') || !nonnegative(value.pages)
       || typeof value.captureComplete !== 'boolean') return invalid();
   if (value.cards !== undefined && !Array.isArray(value.cards)) return invalid();
   const items = value.items.map(readItem);
   if (new Set(items.map(item => item.index)).size !== items.length) return invalid();
+  let manualQuantities: Scan['manualQuantities'];
+  if (value.manualQuantities !== undefined) {
+    if (!object(value.manualQuantities)) return invalid();
+    manualQuantities = Object.fromEntries(Object.entries(value.manualQuantities).map(([id, quantity]) => {
+      if (!CARD_ID.test(id) || !nonnegative(quantity) || quantity > 9999) return invalid();
+      return [canonicalCardId(id), quantity];
+    }));
+  }
   const labels = Array.isArray(value.cards) ? value.cards.map(readCard) : [];
   const frames = Array.isArray(value.captureFrames) ? value.captureFrames.flatMap(frame => {
     if (!object(frame) || typeof frame.file !== 'string' || !/^list\/\d+\.png$/.test(frame.file)
@@ -74,7 +82,8 @@ export function parseWebScan(value: unknown): Scan {
   }) : [];
   return {
     id: value.id, createdAt: value.createdAt, mode: value.mode, pages: value.pages,
-    captureComplete: value.captureComplete, items, cards: aggregate(items, labels),
+    captureComplete: value.captureComplete, items, cards: aggregate({ items, manualQuantities }, labels),
+    ...(manualQuantities ? { manualQuantities } : {}),
     ...(frames.length > 0 ? { captureFrames: frames } : {}),
     ...(value.stitched === 'collection.png' ? { stitched: value.stitched } : {}),
     ...(typeof value.warning === 'string' && value.warning ? { warning: value.warning } : {})
@@ -141,14 +150,17 @@ export async function saveWebScan(scan: Scan): Promise<Scan> {
 }
 
 export async function restoreLocalWebScan(scan: Scan): Promise<Scan | null> {
-  const saved = await storedCollection(previous => scan.createdAt > previous.resetAt ? { ...previous, scan } : previous);
+  const saved = await storedCollection(previous => scan.createdAt > previous.resetAt && scan.id !== previous.scan?.id
+    ? { ...previous, scan } : previous);
   return saved.scan?.id === scan.id ? saved.scan : null;
 }
 
 export async function commitDeviceScan(scan: Scan, previous: Scan | null): Promise<Scan> {
   await storedCollection(saved => {
     const current = saved.scan;
-    if (scan.createdAt <= saved.resetAt || current?.id !== previous?.id || JSON.stringify(current?.items) !== JSON.stringify(previous?.items)) {
+    if (scan.createdAt <= saved.resetAt || current?.id !== previous?.id
+        || JSON.stringify(current?.items) !== JSON.stringify(previous?.items)
+        || JSON.stringify(current?.manualQuantities) !== JSON.stringify(previous?.manualQuantities)) {
       throw new Error('다른 탭에서 카드풀이 변경되었습니다. 저장된 USB 촬영을 다시 분석해 주세요.');
     }
     return { ...saved, scan };
@@ -180,7 +192,25 @@ export const reviewWebItem: Scanner['review'] = async (index, patch) => {
         printingId: reviewedPrinting(item, id, patch.printingId) }),
       excluded: patch.excluded, analyzed: true
     } : item);
-    return { ...previous, scan: { ...current, items, cards: aggregate(items, current.cards) } };
+    const scan = { ...current, items };
+    return { ...previous, scan: { ...scan, cards: aggregate(scan, current.cards) } };
+  });
+  return saved.scan!;
+};
+
+export const setWebCardQuantity: Scanner['setCardQuantity'] = async (scanId, cardId, quantity) => {
+  const id = manualCardId(cardId, quantity);
+  const saved = await storedCollection(previous => {
+    if ((previous.scan?.id ?? null) !== scanId) {
+      throw new Error('다른 탭에서 카드풀이 변경되었습니다. 새로고침한 뒤 다시 시도해 주세요.');
+    }
+    const current = previous.scan ?? {
+      id: 'manual-' + crypto.getRandomValues(new Uint32Array(4)).join('-'),
+      createdAt: new Date().toISOString(), mode: 'manual' as const, pages: 0,
+      captureComplete: false, items: [], cards: [], manualQuantities: {}
+    };
+    const scan = { ...current, manualQuantities: { ...current.manualQuantities, [id]: quantity } };
+    return { ...previous, scan: { ...scan, cards: aggregate(scan, current.cards) } };
   });
   return saved.scan!;
 };

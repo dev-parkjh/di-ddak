@@ -5,6 +5,7 @@ dist-public/
 dist-local-web/
 downloads/
 release/
+.idea/
 .DS_Store
 /data/.game-card-illustrations.lock
 /data/.game-card-display.lock

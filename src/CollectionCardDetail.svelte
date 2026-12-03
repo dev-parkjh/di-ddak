@@ -11,7 +11,7 @@
   import { canonicalCardId } from '../shared/card-data.mjs';
   import { cardPrintings } from '../shared/card-printings.mjs';
   import type { Art, CardEffectSection, PackDropRates, Scan } from './model';
-  import { TYPE_LABELS, productDropRate, productLabel, type CollectionCard, type ScanCoverage } from './lib/collection-catalog';
+  import { TYPE_LABELS, productDropRate, productLabel, type CollectionCard } from './lib/collection-catalog';
   import { cardDetailTransitionFinished, closeCardDetail, skipCardDetailTransition } from './lib/card-detail-transition';
   import { cardDetail, cardDisplayStats } from './lib/card-details';
   import { collectionPrintingCounts, collectionPrintingQuantity, isOwnedPrintingItem } from './lib/collection-printings';
@@ -25,9 +25,9 @@
 
   type CardNavigation = { previous?: GalleryCard; next?: GalleryCard; select: (key: string) => void };
 
-  let { card, trigger, local, gameEffects, quantity, scan = null, coverage = 'none', onReview, navigation, initialPrintingId,
+  let { card, trigger, local, gameEffects, quantity, scan = null, onReview, navigation, initialPrintingId,
     onPrintingChange, prepareMorphTarget, dropRates, onClose }: {
-    card: CollectionCard; local?: Art; gameEffects?: CardEffectSection[]; quantity?: string; scan?: Scan | null; coverage?: ScanCoverage;
+    card: CollectionCard; local?: Art; gameEffects?: CardEffectSection[]; quantity?: string; scan?: Scan | null;
     trigger?: HTMLButtonElement;
     onReview?: (id: string) => void;
     navigation?: CardNavigation;
@@ -87,7 +87,7 @@
   const rarity = $derived(stats?.rarity || printings[0]?.rarity || card.rarity);
   const level = $derived(stats ? stats.level : card.level);
   const cardItems = $derived((scan?.items ?? []).filter(item => canonicalCardId(item.id ?? '') === card.id));
-  const ownedItems = $derived(cardItems.filter(isOwnedPrintingItem));
+  const ownedItems = $derived(scan?.manualQuantities?.[card.id] === undefined ? cardItems.filter(isOwnedPrintingItem) : []);
   const printingCounts = $derived(collectionPrintingCounts(printings, ownedItems, card.quantity, identified));
   const unassigned = $derived(printingCounts.unassigned);
   const quantityLabel = $derived(card.quantity ? `${showPrintings ? '전체 보유' : '보유'} ${quantity}` : quantity);
@@ -150,7 +150,7 @@
   });
 
   function printingCount(id: string) {
-    return collectionPrintingQuantity(printingCounts, id, coverage === 'complete' && card.quantity !== null);
+    return collectionPrintingQuantity(printingCounts, id);
   }
 
   function formatDropRate(rate: number | null) {
@@ -435,12 +435,13 @@
             {#if type}<li class="badge" lang={language}>{type}</li>{/if}
             {#if level !== null}<li class="badge">Lv.{level}</li>{/if}
             {#if rarity}<li class="badge">{rarity}</li>{/if}
-            {#if quantity !== undefined && onReview && cardItems.length}
+            {#if quantity !== undefined && onReview}
               <li>
                 <button type="button" class="badge quantity-badge quantity-edit" aria-haspopup="dialog" aria-controls="scan-review"
-                  aria-label={`${quantityLabel} · 수량 수정`} title={printingStatus ? `수량 수정 · ${printingStatus}` : '수량 수정'}
+                  aria-label={card.quantity === null ? '보유 수량 입력' : `${quantityLabel} · 수량 수정`}
+                  title={printingStatus ? `수량 수정 · ${printingStatus}` : '보유 수량 편집'}
                   onclick={() => onReview?.(card.id)}>
-                  {quantityLabel}<Pencil size={12} aria-hidden="true" />
+                  {card.quantity === null ? '보유 수량 입력' : quantityLabel}<Pencil size={12} aria-hidden="true" />
                 </button>
               </li>
             {:else if quantity !== undefined}

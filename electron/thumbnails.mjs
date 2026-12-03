@@ -5,8 +5,9 @@ import { CARD_ID } from './catalog.mjs';
 import { run } from './process.mjs';
 import { compareWithoutGlare, findCatalogArt, findFoilArt } from './catalog-art.mjs';
 import { isInOrder } from './card-order.mjs';
-import { matchCardPrinting } from '../shared/card-printing-match.mjs';
-import { CARD_CROP_BOTTOM, CARD_CROP_TOP, columnBounds, gridFrame, gridGeometry, measureColumns } from './vision.mjs';
+import { matchGameArt, observePrinting, resolveCardPrinting } from '../shared/card-printing-match.mjs';
+import { columnBounds, gridFrame, gridGeometry, measureColumns } from './vision.mjs';
+import { cardEvidenceBox } from '../shared/grid-vision.mjs';
 
 const ART_BYTES = 18 * 22 * 3;
 const SIGNATURE_BYTES = ART_BYTES + 24 * 8 * 3;
@@ -237,7 +238,9 @@ export async function readThumbnail(frame, x, y, references, cards, tesseract, s
     const signature = shift ? fingerprint(frame, x, aligned) : bytes;
     return signature ? [{ bytes: signature, y: aligned }] : [];
   }) : [];
-  let match = known.id ? known : matchingReference(references, options);
+  const view = known.view ?? observePrinting(frame, x, y);
+  const game = known.id ? null : matchGameArt(view);
+  let match = known.id ? known : game ?? matchingReference(references, options);
   if (!match && cards.size && p >= 150) {
     const box = pixelBox(frame, x, y, [0.275, 0.327, 0.146, 0.052]);
     const code = await text(frame, box, tesseract, signal, false, 137);
@@ -261,7 +264,7 @@ export async function readThumbnail(frame, x, y, references, cards, tesseract, s
     const [top, bottom] = await Promise.all([badge(center - p * 0.025), badge(center + p * 0.025)]);
     if (top !== null && top === bottom) quantity = top;
   }
-  const printingId = match?.id ? matchCardPrinting(match.id, frame, x, y) ?? undefined : undefined;
+  const printingId = match?.id ? resolveCardPrinting(match.id, [view]) ?? undefined : undefined;
   return { bytes, id: match?.id, rarity: match?.rarity, quantity, printingId };
 }
 
@@ -286,24 +289,6 @@ async function listPortraitFrame(path) {
   return { rgb, width, height, rect, columns: measureColumns({ rgb, width, rect }) };
 }
 
-function listPortraitBox(frame, item, completeOnly) {
-  const { width, height, rect } = frame;
-  if (!Number.isFinite(item.x) || !Number.isFinite(item.y) || item.x < 0 || item.x > 1 || item.y < 0 || item.y > 1) return null;
-  const pitch = rect.width / 8;
-  const centerX = item.x * width;
-  const centerY = item.y * height;
-  const bounds = columnBounds(frame, centerX);
-  const left = bounds?.left ?? Math.max(0, Math.round(centerX - pitch * 0.49));
-  const right = bounds?.right ?? Math.min(width, Math.round(centerX + pitch * 0.49));
-  const idealTop = Math.round(centerY - pitch * CARD_CROP_TOP);
-  const idealBottom = Math.round(centerY + pitch * CARD_CROP_BOTTOM);
-  const top = Math.max(rect.y, idealTop);
-  const bottom = Math.min(rect.y + rect.height, idealBottom);
-  if (completeOnly && (top - idealTop > 2 || idealBottom - bottom > 2 || (right - left) < pitch * 0.93)) return null;
-  if (right <= left || bottom <= top) return null;
-  return { left, top, width: right - left, height: bottom - top };
-}
-
 function portrait(frame, box) {
   return sharp(frame.rgb, { raw: { width: frame.width, height: frame.height, channels: 3 } }).extract(box);
 }
@@ -311,7 +296,7 @@ function portrait(frame, box) {
 export async function thumbnailEvidence(path, item) {
   if (!Number.isFinite(item.x) || !Number.isFinite(item.y)) return null;
   const frame = await listPortraitFrame(path);
-  const box = listPortraitBox(frame, item, false);
+  const box = cardEvidenceBox(frame, item.x * frame.width, item.y * frame.height);
   if (!box) return null;
   return portrait(frame, box).resize({ width: Math.min(440, box.width * 2), kernel: 'nearest' }).png().toBuffer();
 }
@@ -322,7 +307,7 @@ export async function listCardPortraits(path, items) {
   const photos = new Map();
   for (const item of items) {
     if (photos.has(item.id)) continue;
-    const box = listPortraitBox(frame, item, true);
+    const box = cardEvidenceBox(frame, item.x * frame.width, item.y * frame.height, true);
     if (box) photos.set(item.id, await portrait(frame, box).webp({ quality: 92, effort: 3 }).toBuffer());
   }
   return photos;

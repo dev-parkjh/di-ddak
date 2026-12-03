@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { displacement, gridFrame } from './vision.mjs';
 import { isInOrder, orderHints } from './card-order.mjs';
 import { listPixels, readThumbnail, sameCapturedTile } from './thumbnails.mjs';
+import { observePrinting, resolveCardPrinting } from '../shared/card-printing-match.mjs';
 
 export const listEvidence = (item) => /^list\/\d{4,}\.png$/.test(item.list ?? '')
   && Number.isFinite(item.x) && Number.isFinite(item.y);
@@ -62,22 +63,23 @@ export async function analyzeSavedList(run, tesseract, signal, progress, { refer
         }
         const ids = new Map();
         const quantities = new Set();
-        const printings = new Set();
+        const views = [];
         // Original scan values take priority for fields that were already confirmed.
         const recheck = suspect.has(item.index);
         const known = { id: recheck ? undefined : item.id, rarity: recheck ? undefined : item.rarity,
           quantity: item.quantity, extraBadge: true, range: hints.get(item.index), enhanced: true };
         for (const candidate of options) {
+          const view = observePrinting(candidate.frame, candidate.x, candidate.y);
+          views.push(view);
           const result = await readThumbnail(candidate.frame, candidate.x, candidate.y,
-            references, cards, tesseract, signal, art, known);
+            references, cards, tesseract, signal, art, { ...known, view });
           if (result.id) ids.set(result.id, result.rarity);
-          if (result.printingId) printings.add(result.printingId);
           if (result.quantity !== null) quantities.add(result.quantity);
         }
         const [id, rarity] = ids.size === 1 ? ids.entries().next().value : [];
         const quantity = quantities.size === 1 ? quantities.values().next().value : null;
-        const printingId = id && printings.size === 1 ? printings.values().next().value
-          : id === item.id ? item.printingId : undefined;
+        const printingId = id === item.id && item.printingId !== undefined ? item.printingId
+          : id ? resolveCardPrinting(id, views) ?? undefined : undefined;
         const reason = id ? (quantity === null ? '보유 수량 확인 필요' : '')
           : (recheck ? '카드 번호 재확인 필요' : '목록에서 카드 번호 확인 필요');
         Object.assign(item, { id, rarity, quantity, printingId, reason, analyzed: true });

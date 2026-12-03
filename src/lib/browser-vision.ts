@@ -1,13 +1,12 @@
 import artIndexUrl from '../../data/card-art-index.json.gz?url';
 import { buildArtTemplates, findCatalogArt, findFoilArt } from '../../shared/art-matching.mjs';
 import { isInOrder } from '../../shared/card-order.mjs';
-import { matchCardPrinting } from '../../shared/card-printing-match.mjs';
+import { matchGameArt, observePrinting } from '../../shared/card-printing-match.mjs';
 import {
-  gridGeometry, measureColumns, columnBounds, isInk, locateRows, displacement as distance,
+  cardEvidenceBox, gridGeometry, measureColumns, columnBounds, isInk, locateRows, displacement as distance,
   CARD_CROP_TOP, CARD_CROP_BOTTOM
 } from '../../shared/grid-vision.mjs';
 import { readBadge } from './browser-badge';
-import { matchGameArt } from './game-art-match';
 import cardData from '../../data/decks.json';
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -88,11 +87,10 @@ export function cardExposure(frame: GridFrame, x: number, y: number, row: GridRo
 }
 
 export async function cropCardEvidence(frame: GridFrame, x: number, y: number): Promise<Blob> {
-  const p = frame.rect.width / 8, col = columnBounds(frame, x);
-  const left = col?.left ?? Math.max(0, Math.round(x - p * 0.49));
-  const right = col?.right ?? Math.min(frame.width, Math.round(x + p * 0.49));
-  const top = Math.max(frame.rect.y, Math.round(y - p * CARD_CROP_TOP));
-  const bottom = Math.min(frame.rect.y + frame.rect.height, Math.round(y + p * CARD_CROP_BOTTOM));
+  const box = cardEvidenceBox(frame, x, y);
+  if (!box) throw new Error('저장된 화면에서 카드 위치를 찾지 못했습니다.');
+  const { left, top } = box;
+  const right = left + box.width, bottom = top + box.height;
   const ctx = canvas(right - left, bottom - top);
   const image = ctx.createImageData(right-left, bottom-top);
   let at = 0;
@@ -106,7 +104,7 @@ export async function cropCardEvidence(frame: GridFrame, x: number, y: number): 
   return ctx.canvas.convertToBlob({ type: 'image/png' });
 }
 
-type Match = { id?: string; rarity?: string; quantity: number | null; printingId?: string };
+type Match = { id?: string; rarity?: string; quantity: number | null; view: ReturnType<typeof observePrinting> };
 export type OrderRange = { prefix: string; low: number; high: number };
 export type BrowserRecognizer = { read(frame: GridFrame, x: number, y: number, range?: OrderRange): Match };
 async function artTemplates(signal: AbortSignal) {
@@ -127,13 +125,14 @@ export async function createBrowserRecognizer(signal: AbortSignal): Promise<Brow
   const entries = cachedArt ??= await artTemplates(signal);
   return { read(frame, x, y, range) {
     signal.throwIfAborted();
-    const game = matchGameArt(frame, x, y);
+    const view = observePrinting(frame, x, y);
+    const game = matchGameArt(view);
     const candidate = game && (!range || isInOrder(game.id, range)) ? game
       : range ? findFoilArt(entries, frame, x, y, range)
       : findCatalogArt(entries, frame, x, y) ?? findFoilArt(entries, frame, x, y, null);
     const badgeX = columnBounds(frame,x)?.center ?? x;
     return { id: candidate?.id, rarity: candidate && 'rarity' in candidate ? candidate.rarity : undefined,
       quantity: readBadge(frame, badgeX, y),
-      printingId: candidate ? matchCardPrinting(candidate.id, frame, x, y, game?.art) ?? undefined : undefined };
+      view };
   }};
 }

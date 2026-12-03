@@ -4,7 +4,7 @@ import { CARDS, CRAFT, META, RELEASE, products } from '../shared/card-data.mjs';
 import { csv } from '../shared/collection.mjs';
 import { isCardSource } from '../shared/card-sources.mjs';
 import { withMasterDecks } from '../shared/master-decks.mjs';
-import { readWebScan, resetWebScan, reviewWebItem } from './web-collection';
+import { readWebScan, resetWebScan, reviewWebItem, setWebCardQuantity } from './web-collection';
 import type { DeckPlan, Scanner } from './model';
 
 const catalogInfo = {
@@ -23,13 +23,13 @@ async function requiresLocal(): Promise<never> {
   throw new Error('이 기능은 PC에서 실행한 디딱에서 사용할 수 있습니다.');
 }
 
-export function createWebScanner(catalogOnly: boolean): Scanner {
+export function createWebScanner(): Scanner {
   return {
     platform: 'web',
-    initial: async () => ({ catalog: catalogInfo, result: catalogOnly ? null : await readWebScan() }),
+    initial: async () => ({ catalog: catalogInfo, result: await readWebScan() }),
     resetScan: resetWebScan,
     decks: async color => {
-      const scan = catalogOnly ? null : await readWebScan();
+      const scan = await readWebScan();
       return {
         scanId: scan?.id ?? null,
         incomplete: Boolean(scan && (!scan.captureComplete || scan.items.some(item => !item.excluded && (item.reason || !item.analyzed)))),
@@ -58,6 +58,7 @@ export function createWebScanner(catalogOnly: boolean): Scanner {
       return true;
     },
     review: reviewWebItem,
+    setCardQuantity: setWebCardQuantity,
     codexStatus: async () => ({ status: 'disconnected', message: 'PC에서 실행한 디딱에서 Codex를 연결할 수 있습니다.' }),
     codexLogin: requiresLocal, codexCancelLogin: requiresLocal, codexLogout: requiresLocal, codexAdvice: requiresLocal, codexStop: requiresLocal,
     onCodexChange: () => () => {}, onProgress: () => () => {},

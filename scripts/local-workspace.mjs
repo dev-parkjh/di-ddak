@@ -44,7 +44,7 @@ export async function localWorkspace() {
   function snapshot(session) {
     if (!session) return null;
     const { folder, ...rest } = session;
-    return { ...rest, warning: rest.warning || (!rest.captureComplete ? '중간에 종료된 스캔입니다.' : undefined),
+    return { ...rest, warning: rest.warning || (rest.mode !== 'manual' && !rest.captureComplete ? '중간에 종료된 스캔입니다.' : undefined),
       cards: collection(session, { cards: catalogCards }) };
   }
   async function capture(state, serial, confirmDetails) {

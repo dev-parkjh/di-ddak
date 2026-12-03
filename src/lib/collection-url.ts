@@ -1,4 +1,5 @@
 import { canonicalCardId } from '../../shared/card-data.mjs';
+import { CARD_FINISHES } from '../../shared/card-printings.mjs';
 import { COLOR_LABELS, emptyCollectionFilters, type CollectionFacetField, type CollectionFilters, type CollectionSort, type Scope } from './collection-catalog';
 import { isCollectionEffect } from './collection-effects';
 import type { Color } from '../model';
@@ -32,6 +33,7 @@ export function readCollectionView(params: URLSearchParams): CollectionView {
   view.filters.colors = uniqueValues(params, 'color').filter((color): color is Color => Object.hasOwn(COLOR_LABELS, color));
   for (const field of facets) view.filters[field] = uniqueValues(params, field);
   view.filters.effect = uniqueValues(params, 'effect').filter(isCollectionEffect);
+  view.filters.finish = uniqueValues(params, 'finish').filter(finish => CARD_FINISHES.includes(finish));
   view.showPrintings = params.get('printings') === '1';
   view.cardId = canonicalCardId(params.get('card')?.trim().toUpperCase() ?? '');
   view.printingId = view.cardId ? params.get('printing') ?? '' : '';

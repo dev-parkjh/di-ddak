@@ -25,6 +25,6 @@ export function collectionPrintingCounts(printings: readonly CollectionPrinting[
   return { counts, unassigned: Math.max(0, (total ?? 0) - assigned) };
 }
 
-export function collectionPrintingQuantity(summary: ReturnType<typeof collectionPrintingCounts>, id: string, complete: boolean) {
-  return summary.counts.get(id) ?? (complete && summary.unassigned === 0 ? 0 : null);
+export function collectionPrintingQuantity(summary: ReturnType<typeof collectionPrintingCounts>, id: string) {
+  return summary.counts.get(id) ?? (summary.unassigned === 0 ? 0 : null);
 }

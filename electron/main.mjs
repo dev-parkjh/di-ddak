@@ -7,6 +7,7 @@ import { rendererURL } from './renderer-url.mjs';
 import { connect, devices } from './adb.mjs';
 import { isCardSource } from '../shared/card-sources.mjs';
 import { reviewedPrinting } from '../shared/card-printings.mjs';
+import { manualCardId } from '../shared/collection.mjs';
 import { CARD_ID, fetchCatalog, parseSupplement } from './catalog.mjs';
 import { CARDS, COLORS, CRAFT, META, RELEASE, products, fetchDeckFeed } from './deck-feed.mjs';
 import { makePlans } from './deck-plan.mjs';
@@ -64,7 +65,8 @@ const catalogInfo = () => {
 const result = () => {
   if (!current) return null;
   const { folder, ...data } = current;
-  const warning = data.warning || (!data.captureComplete && '저장된 스캔이 중간에 끝났습니다. 일부 카드가 빠졌을 수 있습니다.') || null;
+  const warning = data.warning || (data.mode !== 'manual' && !data.captureComplete
+    && '저장된 스캔이 중간에 끝났습니다. 일부 카드가 빠졌을 수 있습니다.') || null;
   return { ...data, warning, cards: collection(current, catalog()) };
 };
 
@@ -376,6 +378,21 @@ handle('review', async (index, update) => {
     }
   }
   return result();
+});
+handle('set-card-quantity', async (scanId, cardId, quantity) => {
+  idle();
+  if ((current?.id ?? null) !== scanId) throw new Error('카드풀이 변경되었습니다. 현재 수량을 확인해 주세요.');
+  const id = manualCardId(cardId, quantity);
+  writingReview = true;
+  try {
+    const run = current ?? await newRun(scans, 'manual');
+    const revised = { ...run, manualQuantities: { ...run.manualQuantities, [id]: quantity } };
+    await writeJson(join(revised.folder, 'manifest.json'), revised);
+    current = revised;
+    return result();
+  } finally {
+    writingReview = false;
+  }
 });
 handle('open-stitched', async () => {
   if (current?.stitched !== 'collection.png') throw new Error('저장된 통 이미지가 없습니다.');

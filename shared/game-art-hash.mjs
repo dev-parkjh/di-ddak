@@ -1,4 +1,4 @@
-import { columnBounds } from './grid-vision.mjs';
+import { cardFaceBox, columnBounds } from './grid-vision.mjs';
 
 // Independent comparisons of art patches are insensitive to a common brightness shift.
 // The count badge and the frame text sit outside this sampled part of the card.
@@ -68,7 +68,12 @@ export function gameArtDistance(a, b) {
   return distance;
 }
 
-export function listArtHashes(frame, x, y) {
+export function listArtHashes(frame, x, y, box = cardFaceBox(frame, x, y)) {
+  if (box && box.top + box.height * .10 >= frame.rect.y
+      && box.top + box.height * .65 < frame.rect.y + frame.rect.height) {
+    const hash = gameArtHash(frame.rgb, frame.width, frame.height, box.left, box.top, box.width, box.height);
+    if (hash) return [hash];
+  }
   const bound = columnBounds(frame, x);
   const pitch = frame.columns?.pitch ?? frame.rect.width / 8;
   const center = bound?.center ?? x;

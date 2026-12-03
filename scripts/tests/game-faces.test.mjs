@@ -238,6 +238,38 @@ test('full-face reflection uses the selected finish in thumbnails and preserves 
   }
 });
 
+test('finish filters follow the game order and show only matching printing tiles', async () => {
+  const { default: Explorer } = await vite.ssrLoadModule('/src/CollectionExplorer.svelte');
+  const { CARD_FINISHES, cardPrintings } = await vite.ssrLoadModule('/shared/card-printings.mjs');
+  const { collectionQuantityLabel, enrichCollection, filterCollection } = await vite.ssrLoadModule('/src/lib/collection-catalog.ts');
+  const { emptyCollectionView, collectionViewUrl, readCollectionView } = await vite.ssrLoadModule('/src/lib/collection-url.ts');
+  assert.deepEqual(CARD_FINISHES, ['패러렐', '샤인', '샤인+', '디럭스 패러렐', '프리미엄 패러렐']);
+  assert.deepEqual(cardPrintings('BT1-110', { gameLabels: true }).map(printing => printing.label),
+    ['일반판', '패러렐', '샤인', '샤인+']);
+  assert.deepEqual(cardPrintings('BT4-088', { gameLabels: true }).map(printing => printing.label),
+    ['일반판', '샤인', '샤인+', '디럭스 패러렐']);
+
+  const collection = enrichCollection([], 'partial').filter(card => ['BT1-029', 'BT4-001', 'BD1-002'].includes(card.id));
+  const view = emptyCollectionView();
+  view.filters.finish = ['샤인+'];
+  assert.deepEqual(filterCollection(collection, view.filters).map(card => card.id), ['BT1-029']);
+  assert.deepEqual(filterCollection(collection, { ...view.filters, finish: ['샤인+', '프리미엄 패러렐'] })
+    .map(card => card.id), ['BD1-002', 'BT1-029']);
+  const url = collectionViewUrl('https://example.test/?finish=샤인', view);
+  url.searchParams.append('finish', 'unknown');
+  assert.deepEqual(readCollectionView(url.searchParams), view);
+  assert.equal(collectionQuantityLabel(0, 'partial'), '0장');
+
+  const props = {
+    collection, view, layoutWidth: 860, ready: true, scope: 'all', coverage: 'partial',
+    scopeCounts: { all: 3, owned: 0, missing: 3 }, scopeDocked: false, onScopeChange() {}, onDockChange() {}
+  };
+  const labels = options => [...render(Explorer, { props: options }).body
+    .matchAll(/<span class="printing-name[^"]*" title="([^"]+)"/g)].map(([, label]) => label);
+  assert.deepEqual(labels(props), ['샤인+ 1']);
+  assert.deepEqual(labels({ ...props, view: { ...view, showPrintings: true } }), ['샤인+ 1', '샤인+ 2', '샤인+ 3']);
+});
+
 test('detail places languages and printings in the keyboard-accessible details pane', async () => {
   const { default: detail } = await vite.ssrLoadModule('/src/CollectionCardDetail.svelte');
   const { printingLayers } = await vite.ssrLoadModule('/src/lib/game-foil.ts');
@@ -250,8 +282,11 @@ test('detail places languages and printings in the keyboard-accessible details p
   assert.match(html, /<div class="detail-body[^"]*" role="region" aria-label="카드 상세 정보" tabindex="0"/);
   assert.match(html, /<section class="effects[^"]*" aria-label="카드 효과">/);
   assert.match(html, /프리미엄 패러렐/);
-  const basePrinting = html.match(/<button[^>]*aria-label="일반판 · 보유 수량 미확인"[^>]*>([\s\S]*?)<\/button>/)?.[1];
+  const basePrinting = html.match(/<button[^>]*aria-label="일반판 · 보유 0장"[^>]*>([\s\S]*?)<\/button>/)?.[1];
   assert.match(basePrinting ?? '', /<span class="printing-label[^"]*"[^>]*>일반판<\/span><\/span>/);
+  assert.match(basePrinting ?? '', /<span class="printing-count[^"]*"[^>]*>0<\/span>/);
+  const unassigned = render(detail, { props: { card: { ...card, quantity: 1 }, quantity: '1장', onClose() {} } }).body;
+  assert.match(unassigned, /aria-label="일반판 · 보유 수량 미확인"/);
   assert.match(html, /<li class="badge[^"]*"[^>]*>R<\/li>/);
   const { cardPrintings } = await vite.ssrLoadModule('/shared/card-printings.mjs');
   for (const [number, id, label] of [

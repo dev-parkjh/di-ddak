@@ -8,11 +8,11 @@ import './app.css';
 applyTheme(readTheme());
 
 async function start() {
-  const catalogOnly = !window.scanner && isMobileBrowser(navigator);
+  const mobileBrowser = !window.scanner && isMobileBrowser(navigator);
   if (!window.scanner) {
     const { createWebScanner } = await import('./web-runtime');
-    const webScanner = createWebScanner(catalogOnly);
-    if (catalogOnly) {
+    const webScanner = createWebScanner();
+    if (mobileBrowser) {
       window.scanner = webScanner;
     } else {
       window.scanner = import.meta.env.MODE !== 'public' && document.querySelector('meta[name="di-ddak-local"]')
@@ -20,7 +20,7 @@ async function start() {
         : await import('./public-scanner').then(({ publicScanner }) => publicScanner(webScanner));
     }
   }
-  mount(App, { target: document.getElementById('app')!, props: { catalogOnly } });
+  mount(App, { target: document.getElementById('app')!, props: { mobileBrowser } });
 }
 
 void start();

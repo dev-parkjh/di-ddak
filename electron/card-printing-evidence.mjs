@@ -9,5 +9,5 @@ export function savedPrintings(scan, cardId) {
       .removeAlpha().toColourspace('srgb').raw().toBuffer({ resolveWithObject: true });
     const rect = gridGeometry(width, height);
     return { rgb, width, height, rect, columns: measureColumns({ rgb, width, rect }) };
-  });
+  }, scan.captureFrames);
 }

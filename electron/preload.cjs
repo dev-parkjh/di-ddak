@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('scanner', {
   evidence: invoke('evidence'),
   identifyPrintings: invoke('identify-printings'),
   review: invoke('review'),
+  setCardQuantity: invoke('set-card-quantity'),
   openCaptures: invoke('open-captures'),
   openStitched: invoke('open-stitched'),
   export: invoke('export'),

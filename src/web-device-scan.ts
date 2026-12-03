@@ -1,10 +1,8 @@
-import snapshot from '../data/decks.json';
-import { collection } from '../shared/collection.mjs';
 import { orderHints } from '../shared/card-order.mjs';
-import { identifySavedPrintings } from '../shared/card-printing-match.mjs';
+import { identifySavedPrintings, resolveCardPrinting, observePrinting } from '../shared/card-printing-match.mjs';
 import { connectUsbDevice, type WebAdbDevice } from './web-adb';
-import { commitDeviceScan, readWebCollection, readWebScan, resetWebScan } from './web-collection';
-import type { Card, Evidence, Item, Progress, Scan } from './model';
+import { aggregate, commitDeviceScan, readWebCollection, readWebScan, resetWebScan } from './web-collection';
+import type { Evidence, Item, Progress, Scan } from './model';
 import {
   cardExposure, createBrowserRecognizer, cropCardEvidence, displacement, readGridFrame, type GridFrame
 } from './lib/browser-vision';
@@ -216,22 +214,24 @@ async function analyse(session: CaptureSession, previous: Scan | null, signal: A
         if (corrected) { items.push(corrected); continue; }
         poses.sort((a, b) => Number(b.full) - Number(a.full) || a.quality - b.quality);
         const best = poses[0];
-        let id: string | undefined;
-        let rarity: string | undefined;
-        let printingId: string | undefined;
+        const identities = new Map<string, string | undefined>();
+        const views: ReturnType<typeof observePrinting>[] = [];
         let quantity: number | null = null;
         let evidence = best;
         for (const pose of poses.slice(0, 3)) {
           if (!pose.full) continue;
           const found = await recognizer.read(await read(pose.file), pose.x, pose.y);
-          if (id && found.id && id !== found.id) continue;
-          if (!id && found.id) { id = found.id; rarity = found.rarity; evidence = pose; }
-          printingId ??= found.printingId;
+          if (found.id) {
+            if (!identities.size) evidence = pose;
+            identities.set(found.id, found.rarity);
+          }
+          views.push(found.view);
           if (quantity === null && found.quantity !== null) { quantity = found.quantity; evidence = pose; }
-          if (id && quantity !== null) break;
         }
+        const [id, rarity] = identities.size === 1 ? identities.entries().next().value! : [];
         const reason = !row.hasFull ? '카드 가장자리가 잘려 확인 필요' : !id ? '목록에서 카드 번호 확인 필요'
           : quantity === null ? '보유 수량 확인 필요' : '';
+        const printingId = id ? resolveCardPrinting(id, views) ?? undefined : undefined;
         const item = { index, id, rarity, printingId, quantity, analyzed: true, reason, list: evidence.file,
           x: evidence.x / evidence.width, y: evidence.y / evidence.height };
         items.push(item);
@@ -245,23 +245,29 @@ async function analyse(session: CaptureSession, previous: Scan | null, signal: A
       const range = ranges.get(item.index);
       if (!range) continue;
       await pause(0, signal);
+      const views = [];
+      const identities = new Map<string, string | undefined>();
       for (const pose of poses) {
         const match = await recognizer.read(await read(pose.file), pose.x, pose.y, range);
-        if (!match.id) continue;
-        item.id = match.id;
-        item.rarity = match.rarity;
-        item.printingId = match.printingId;
+        views.push(match.view);
+        if (match.id) identities.set(match.id, match.rarity);
         item.quantity ??= match.quantity;
+      }
+      if (identities.size === 1) {
+        const [id, rarity] = identities.entries().next().value!;
+        item.id = id;
+        item.rarity = rarity;
+        item.printingId = resolveCardPrinting(id, views) ?? undefined;
         item.reason = item.quantity === null ? '보유 수량 확인 필요' : '';
-        break;
       }
     }
   }
-  return {
+  const scan = {
     id: session.id, createdAt: session.createdAt, mode: 'device', pages: session.frames.length,
     captureFrames: session.frames, captureComplete: session.complete && !gap,
-    warning, items, cards: collection({ items }, snapshot.official) as Card[]
-  };
+    warning, items, manualQuantities: previous?.id === session.id ? previous.manualQuantities : undefined
+  } satisfies Omit<Scan, 'cards'>;
+  return { ...scan, cards: aggregate(scan, []) };
 }
 
 async function publish(session: CaptureSession, previous: Scan | null, signal: AbortSignal, acceptPartial: boolean) {
@@ -340,7 +346,7 @@ export async function publicEvidence(index: number): Promise<Evidence | null> {
 export async function publicPrintings(scanId: string, cardId: string): Promise<Record<number, string>> {
   const scan = await readWebScan();
   if (scan?.id !== scanId || !await hasPublicCapture(scanId)) return {};
-  return identifySavedPrintings(scan.items, cardId, async (file: string) => readGridFrame(await frameBlob(scanId, file)));
+  return identifySavedPrintings(scan.items, cardId, async (file: string) => readGridFrame(await frameBlob(scanId, file)), scan.captureFrames);
 }
 
 export async function downloadPublicFrames() {

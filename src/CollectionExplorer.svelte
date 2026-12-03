@@ -4,7 +4,7 @@
     ChevronDown, Layers2, LoaderCircle, RotateCcw, Search, SlidersHorizontal, X
   } from '@lucide/svelte';
   import { canonicalCardId } from '../shared/card-data.mjs';
-  import { cardPrintings } from '../shared/card-printings.mjs';
+  import { CARD_FINISHES, cardFinish, cardPrintings } from '../shared/card-printings.mjs';
   import type { Art, CardEffectSection, Color, Item, PackDropRates, Scan } from './model';
   import CollectionArt from './CollectionArt.svelte';
   import CollectionCardDetail from './CollectionCardDetail.svelte';
@@ -39,6 +39,7 @@
   type FacetGroup = { field: CollectionFacetField; label: string; options: FacetOption[]; extraOptions?: FacetOption[]; disabled?: boolean };
   const effectPreviewKeys = ['jamming', 'when-attacking', 'draw', 'reboot', '블로커', '진화시'];
   const effectPreview = effectPreviewKeys.flatMap(value => CARD_EFFECT_OPTIONS.filter(option => option.value === value));
+  const finishOptions = CARD_FINISHES.map(finish => ({ value: finish, label: finish }));
   const quantityOptions: FacetOption[] = [
     { value: '1', label: '1장' }, { value: '2', label: '2장' },
     { value: '3', label: '3장' }, { value: '4+', label: '4장 이상' }
@@ -53,6 +54,7 @@
 
   const filters = $derived(view.filters);
   const showPrintings = $derived(view.showPrintings);
+  const showFinishLabels = $derived(showPrintings || filters.finish.length > 0);
   let advancedOpen = $state(false);
   let effectsExpanded = $state(false);
   let packsExpanded = $state(false);
@@ -82,6 +84,7 @@
     { field: 'type', label: '카드 종류', options: facets.types.map(value => ({ value, label: TYPE_LABELS[value] || value })) },
     { field: 'level', label: '레벨', options: facets.levels.map(level => ({ value: String(level), label: 'Lv.' + level })) },
     { field: 'rarity', label: '레어리티', options: facets.rarities.map(value => ({ value, label: value })) },
+    { field: 'finish', label: '가공', options: finishOptions },
     { field: 'pack', label: '획득 상품', options: packOptions.slice(0, packPreviewCount), extraOptions: packOptions.slice(packPreviewCount) },
     { field: 'quantity', label: '보유 수량', options: catalogOnly ? [] : quantityOptions, disabled: !quantityAvailable }
   ]);
@@ -94,13 +97,14 @@
   }));
   const filtered = $derived(Boolean(hasSearchQuery || filters.colors.length || filterTags.length));
   const selected = $derived((ready || opened) && view.cardId ? collection.find(card => card.id === view.cardId) : undefined);
-  const grid = $derived(collectionGalleryLayout(galleryWidth || layoutWidth, layoutWidth || galleryWidth, showPrintings));
+  const grid = $derived(collectionGalleryLayout(galleryWidth || layoutWidth, layoutWidth || galleryWidth, showFinishLabels));
   const ownedByCard = $derived.by(() => {
     const groups = new Map<string, Item[]>();
-    if (!showPrintings) return groups;
+    if (!showFinishLabels) return groups;
     for (const item of scan?.items ?? []) {
       if (!item.id || !isOwnedPrintingItem(item)) continue;
       const id = canonicalCardId(item.id);
+      if (scan?.manualQuantities?.[id] !== undefined) continue;
       const group = groups.get(id);
       if (group) group.push(item);
       else groups.set(id, [item]);
@@ -109,13 +113,15 @@
   });
   const tileGroups = $derived.by(() => results.map((card): GalleryCard[] => {
     const combined = { key: card.id, card, quantity: card.quantity };
-    const printings = showPrintings ? cardPrintings(card.id, { gameLabels: true }) : [];
-    if (printings.length < 2) return [combined];
+    const printings = showFinishLabels ? cardPrintings(card.id, { gameLabels: true }) : [];
+    if (!filters.finish.length && printings.length < 2) return [combined];
+    const matching = filters.finish.length ? printings.filter(printing => filters.finish.includes(cardFinish(printing))) : printings;
+    const visible = showPrintings ? matching : matching.slice(0, 1);
     const counts = collectionPrintingCounts(printings, ownedByCard.get(card.id) ?? [], card.quantity);
-    return printings.map((printing, index) => ({
+    return visible.map((printing, index) => ({
       key: index === 0 ? card.id : `${card.id}:${printing.id}`,
       card, printing,
-      quantity: collectionPrintingQuantity(counts, printing.id, coverage === 'complete' && card.quantity !== null),
+      quantity: collectionPrintingQuantity(counts, printing.id),
       unassigned: index === 0 ? counts.unassigned : undefined
     }));
   }));
@@ -358,6 +364,8 @@
     </div>
     {#if coverage === 'none'}
       <p class="scope-note">{emptyHint} 보유 기록이 없는 카드는 0으로 표시됩니다.</p>
+    {:else if scan?.mode === 'manual' && scope !== 'owned'}
+      <p class="scope-note">입력한 카드의 보유 수량만 확인할 수 있습니다. 카드 상세에서 수량을 수정하세요.</p>
     {:else if coverage === 'partial' && scope !== 'owned'}
       <p class="scope-note">현재 카드풀에 보유 기록이 없는 카드는 0으로 표시됩니다. 전체 목록 스캔과 검토를 마치면 실제 미보유 여부를 확인할 수 있습니다.</p>
     {/if}
@@ -491,7 +499,7 @@
   {#if results.length}
     <div class="gallery-region">
       <ul class="card-gallery" id="collection-card-results" aria-busy={switchingPrintings}
-        role="list" aria-label={showPrintings ? '검색된 카드와 가공' : '검색된 카드'} bind:this={gallery}
+        role="list" aria-label={showFinishLabels ? '검색된 카드와 가공' : '검색된 카드'} bind:this={gallery}
         style:grid-template-columns={`repeat(${galleryColumns}, minmax(0, 1fr))`}
         style:grid-template-rows={`repeat(${galleryRowCount}, ${grid.rowHeight}px)`}
         style:gap={`${grid.rowGap}px ${grid.columnGap}px`} style:padding-inline={`${grid.inset}px`}
@@ -558,7 +566,8 @@
 
 {#if selected}
   <CollectionCardDetail card={selected} trigger={opened?.trigger}
-    local={localImages[selected.id]} gameEffects={localEffects[selected.id]} quantity={catalogOnly ? undefined : quantityLabel(selected)} {scan} {coverage} {onReview}
+    local={localImages[selected.id]} gameEffects={localEffects[selected.id]}
+    quantity={catalogOnly && !onReview ? undefined : quantityLabel(selected)} {scan} {onReview}
     initialPrintingId={view.printingId} onPrintingChange={(id) => view.printingId = id}
     navigation={{ previous: previousCard, next: nextCard, select: selectAdjacentCard }}
     {prepareMorphTarget} {dropRates} onClose={closeGalleryDetail} />

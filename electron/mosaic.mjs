@@ -5,11 +5,13 @@ import sharp from 'sharp';
 import { CARD_CROP_BOTTOM, CARD_CROP_TOP, columnBounds, displacement, gridFrame } from './vision.mjs';
 import { listPixels, readThumbnail } from './thumbnails.mjs';
 import { writeJson } from './storage.mjs';
+import { matchGameArt, observePrinting, resolveCardPrinting } from '../shared/card-printing-match.mjs';
+import { cardFaceBox, MOSAIC_LAYOUT_VERSION } from '../shared/grid-vision.mjs';
 
 const evidence = /^list\/\d{4,}\.png$/;
 const rowTurns = 1.42;
 const background = { r: 237, g: 237, b: 237 };
-export const MOSAIC_LAYOUT_VERSION = 3;
+export { MOSAIC_LAYOUT_VERSION };
 
 function frameReader(run) {
   const cache = new Map();
@@ -91,11 +93,15 @@ function blitTile(output, width, height, pitch, col, centerY, source, x, y) {
   const dy = Math.round(centerY);
   const sx = Math.round(bounds?.center ?? x);
   const sy = Math.round(y);
-  const left = Math.max(bounds ? bounds.left - sx : -half, Math.round(col * slotPitch) - dx, -sx);
-  const right = Math.min(bounds ? bounds.right - sx : half + 1, Math.round((col + 1) * slotPitch) - dx, source.width - sx);
+  const face = cardFaceBox(source, x, y);
+  const sourceLeft = face?.left ?? bounds?.left ?? sx - half;
+  const sourceRight = face ? face.left + face.width : bounds?.right ?? sx + half + 1;
+  const left = Math.max(sourceLeft - sx, Math.round(col * slotPitch) - dx, -sx);
+  const right = Math.min(sourceRight - sx, Math.round((col + 1) * slotPitch) - dx, source.width - sx);
   for (let row = -above; row <= below; row++) {
     const fromY = sy + row;
     const toY = dy + row;
+    if (face && (fromY < face.top || fromY >= face.top + face.height)) continue;
     if (fromY < source.rect.y || fromY >= source.rect.y + source.rect.height || toY < 0 || toY >= height) continue;
     const first = (fromY * source.width + sx + left) * 3;
     const start = (toY * width + dx + left) * 3;
@@ -162,7 +168,9 @@ export async function stitchAndAnalyze(run, tesseract, signal, progress, { refer
             item = { index: ++nextIndex, detail: null, quantity: null, analyzed: false, reason: '합성 이미지 분석 대기' };
             run.items.push(item);
           }
-          Object.assign(item, { list: base.file, x: cell.x / base.width, y: base.y / base.height });
+          if (!item.reviewed && !item.excluded) {
+            Object.assign(item, { list: base.file, x: cell.x / base.width, y: base.y / base.height });
+          }
         }
         if (item) {
           items.push({ item, ...placement });
@@ -184,38 +192,51 @@ export async function stitchAndAnalyze(run, tesseract, signal, progress, { refer
     signal.throwIfAborted();
     await rename(temporary, imagePath);
     run.stitched = 'collection.png';
-    run.mosaicLayoutVersion = MOSAIC_LAYOUT_VERSION;
     await writeJson(join(run.folder, 'manifest.json'), run);
 
     let done = 0;
-    const total = strips.reduce((count, strip) => count + strip.items.filter(({ item }) => !item.excluded
-      && !item.detail && (!item.analyzed || item.reason)).length, 0);
+    const needsAnalysis = ({ item }) => !item.excluded && !item.reviewed && !item.detail
+      && (!item.analyzed || item.reason || item.printingId === undefined);
+    const total = strips.reduce((count, strip) => count + strip.items.filter(needsAnalysis).length, 0);
     let processedRows = 0;
     for (const strip of strips) {
       signal.throwIfAborted();
-      const targets = strip.items.filter(({ item }) => !item.excluded && !item.detail && (!item.analyzed || item.reason));
+      const targets = strip.items.filter(needsAnalysis);
       if (!targets.length) continue;
       const rgb = await sharp(strip.file).removeAlpha().raw().toBuffer();
       const stitched = { rgb, width: plan.width, height: rowHeight,
         rect: { x: 0, y: 0, width: plan.width, height: rowHeight } };
       await Promise.all(targets.map(async ({ item, x, badgeX }) => {
-        const known = { id: item.id, rarity: item.rarity, quantity: item.quantity };
-        const first = await readThumbnail(stitched, x, rowY, references, cards, tesseract, signal, art, { ...known, badgeX });
-        let id = first.id;
-        let rarity = first.rarity;
-        let printingId = first.printingId;
-        let quantity = first.quantity;
-        if (!id || quantity === null) {
-          for (const pose of strip.views.get(item.index).slice(0, 2)) {
-            const alternate = await readThumbnail(await readFrame(pose.file), pose.x, pose.y,
-              references, cards, tesseract, signal, art, { ...known, id, rarity, quantity });
-            id ||= alternate.id;
-            rarity ||= alternate.rarity;
-            if (alternate.id === id) printingId ??= alternate.printingId;
-            quantity ??= alternate.quantity;
-            if (id && quantity !== null) break;
-          }
+        const poses = await Promise.all(strip.views.get(item.index).slice(0, 3).map(async pose => {
+          const frame = await readFrame(pose.file);
+          return { ...pose, frame, view: observePrinting(frame, pose.x, pose.y) };
+        }));
+        const identities = new Map();
+        for (const { view } of poses) {
+          const match = matchGameArt(view);
+          if (match) identities.set(match.id, match.rarity);
         }
+        let id = item.id ?? (identities.size === 1 ? identities.keys().next().value : undefined);
+        let rarity = item.rarity ?? identities.get(id);
+        let quantity = item.quantity ?? null;
+        for (const pose of poses) {
+          if (id && quantity != null) break;
+          const read = await readThumbnail(pose.frame, pose.x, pose.y, references, cards, tesseract, signal, art,
+            { id, rarity, quantity, view: pose.view });
+          id ??= read.id;
+          rarity ??= read.rarity;
+          quantity ??= read.quantity;
+        }
+        if (!id || quantity == null) {
+          const read = await readThumbnail(stitched, x, rowY, references, cards, tesseract, signal, art,
+            { id, rarity, quantity, badgeX });
+          id ??= read.id;
+          rarity ??= read.rarity;
+          quantity ??= read.quantity;
+        }
+        if (!item.id && identities.size > 1) { id = undefined; rarity = undefined; }
+        const printingId = item.printingId !== undefined ? item.printingId
+          : id ? resolveCardPrinting(id, poses.map(pose => pose.view)) ?? undefined : undefined;
         const reason = !id ? '목록에서 카드 번호 확인 필요' : quantity === null ? '보유 수량 확인 필요' : '';
         Object.assign(item, { id, rarity, quantity, printingId, analyzed: true, reason });
         done++;
@@ -223,6 +244,8 @@ export async function stitchAndAnalyze(run, tesseract, signal, progress, { refer
       progress('합성 이미지 분석 중', `${done} / ${total}칸`);
       if (++processedRows % 10 === 0) await writeJson(join(run.folder, 'manifest.json'), run);
     }
+    run.mosaicLayoutVersion = MOSAIC_LAYOUT_VERSION;
+    await writeJson(join(run.folder, 'manifest.json'), run);
   } finally {
     await Promise.all([rm(scratch, { recursive: true, force: true }), rm(temporary, { force: true })]);
   }

@@ -1,7 +1,7 @@
 import snapshot from '../../data/decks.json';
 import { cardDirectory } from '../../electron/deck-plan.mjs';
 import { canonicalCardId, products, RARITIES } from '../../shared/card-data.mjs';
-import { cardPrintings } from '../../shared/card-printings.mjs';
+import { cardFinish, cardPrintings } from '../../shared/card-printings.mjs';
 import { cardDetail, cardDisplayStats } from './card-details';
 import { collectionEffectValues } from './collection-effects';
 import type { CollectionPrinting } from './collection-printings';
@@ -36,7 +36,7 @@ export type CollectionCard = Pick<Card, 'id' | 'name' | 'rarity'> & {
   traits: string[];
 };
 
-export type CollectionFacetField = 'type' | 'rarity' | 'pack' | 'level' | 'effect' | 'quantity';
+export type CollectionFacetField = 'type' | 'rarity' | 'finish' | 'pack' | 'level' | 'effect' | 'quantity';
 
 export type CollectionFilters = {
   query: string;
@@ -46,7 +46,7 @@ export type CollectionFilters = {
 export type CollectionSort = 'relevance' | 'id' | 'name' | 'quantity-desc' | 'quantity-asc' | 'level';
 
 export function emptyCollectionFilters(): CollectionFilters {
-  return { query: '', colors: [], type: [], rarity: [], pack: [], level: [], effect: [], quantity: [] };
+  return { query: '', colors: [], type: [], rarity: [], finish: [], pack: [], level: [], effect: [], quantity: [] };
 }
 
 const directory: ReadonlyMap<string, DeckCard & { traits: string[] }> = cardDirectory(snapshot, snapshot.official.cards);
@@ -57,7 +57,7 @@ const quantityFormat = new Intl.NumberFormat('ko-KR');
 
 export function collectionQuantityLabel(quantity: number | null, coverage: ScanCoverage): string {
   if (quantity === null) return coverage === 'none' ? '보유 여부 미확인' : '보유 미확인';
-  return quantity === 0 ? '미보유' : quantityFormat.format(quantity) + '장';
+  return quantityFormat.format(quantity) + '장';
 }
 
 export function productLabel(id: string): string {
@@ -99,7 +99,8 @@ function holdingsById(cards: Card[]): Map<string, Card> {
   return holdings;
 }
 
-function collectionCard(id: string, card: Card | undefined, coverage: ScanCoverage, deckCard?: DeckCard): CollectionCard {
+function collectionCard(id: string, card: Card | undefined, coverage: ScanCoverage,
+  manualQuantity: number | undefined, deckCard?: DeckCard): CollectionCard {
   const catalog = directory.get(id);
   const ref = deckCard ?? catalog;
   const englishName = Object.hasOwn(metadata, id) ? metadata[id].name : '';
@@ -107,7 +108,7 @@ function collectionCard(id: string, card: Card | undefined, coverage: ScanCovera
   if (card?.pack) packs.add(card.pack);
   const knownName = card?.name && card.name !== '카탈로그 미등록' && card.name !== card.id ? card.name : ref?.name;
   const name = knownName && knownName !== englishName && knownName !== id ? knownName : cardDetail(id)?.name || knownName || id;
-  const quantity = card && card.quantity > 0 ? card.quantity : coverage === 'complete' ? 0 : null;
+  const quantity = manualQuantity ?? (card && card.quantity > 0 ? card.quantity : coverage === 'complete' ? 0 : null);
   return {
     id, name, quantity, englishName, rarity: card?.rarity || ref?.rarity || '',
     colors: ref?.colors ?? [], type: ref?.type ?? '', typeLabel: TYPE_LABELS[ref?.type ?? ''] ?? '',
@@ -115,15 +116,16 @@ function collectionCard(id: string, card: Card | undefined, coverage: ScanCovera
   };
 }
 
-export function enrichCollection(cards: Card[], coverage: ScanCoverage): CollectionCard[] {
+export function enrichCollection(cards: Card[], coverage: ScanCoverage, manualQuantities?: Readonly<Record<string, number>>): CollectionCard[] {
   const holdings = holdingsById(cards);
-  const ids = new Set([...catalogIds, ...holdings.keys()]);
-  return [...ids].map(id => collectionCard(id, holdings.get(id), coverage));
+  const ids = new Set([...catalogIds, ...holdings.keys(), ...Object.keys(manualQuantities ?? {})]);
+  return [...ids].map(id => collectionCard(id, holdings.get(id), coverage, manualQuantities?.[id]));
 }
 
-export function enrichDeckCard(card: DeckCard, cards: Card[], coverage: ScanCoverage): CollectionCard {
+export function enrichDeckCard(card: DeckCard, cards: Card[], coverage: ScanCoverage,
+  manualQuantities?: Readonly<Record<string, number>>): CollectionCard {
   const id = canonicalCardId(card.id);
-  return collectionCard(id, holdingsById(cards).get(id), coverage, card);
+  return collectionCard(id, holdingsById(cards).get(id), coverage, manualQuantities?.[id], card);
 }
 
 export function collectionFacets(cards: CollectionCard[]) {
@@ -245,6 +247,7 @@ export function filterCollection(cards: CollectionCard[], filters: CollectionFil
     (!filters.colors.length || filters.colors.some((color) => card.colors.includes(color))) &&
     (!filters.type.length || filters.type.includes(card.type)) &&
     (!filters.rarity.length || filters.rarity.includes(card.rarity)) &&
+    (!filters.finish.length || cardPrintings(card.id).some(printing => filters.finish.includes(cardFinish(printing)))) &&
     (!filters.pack.length || filters.pack.some((pack) => card.packs.includes(pack))) &&
     (!filters.level.length || (card.level !== null && filters.level.includes(String(card.level)))) &&
     (!filters.quantity.length || (card.quantity !== null &&

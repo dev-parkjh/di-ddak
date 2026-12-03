@@ -65,7 +65,7 @@
   const shownDecks = $derived(codexOnly && advice.length ? ordered.filter((deck) => adviceNotes.has(deck.id)) : ordered);
   const selected = $derived(shownDecks.find((deck) => deck.id === selectedId) ?? shownDecks[0]);
   const note = $derived(selected && adviceNotes.get(selected.id));
-  const cardDetail = $derived(activeCard && enrichDeckCard(activeCard.card, scan?.cards ?? [], coverage));
+  const cardDetail = $derived(activeCard && enrichDeckCard(activeCard.card, scan?.cards ?? [], coverage, scan?.manualQuantities));
   const visibleTab = $derived(catalogOnly ? 'all' : tab);
   const lines = $derived(selected?.lines
     .filter((line) => visibleTab === 'all' || line.missing)
@@ -534,14 +534,17 @@
       <div class="notice warning" role="alert"><CircleAlert size={17} /><span>{error}</span></div>
     {/if}
     {#if view?.scanId && view.incomplete}
-      <div class="notice warning" role="status"><CircleAlert size={17} />스캔이 중간에 끝났거나 검토할 카드가 남아 있어 부족 수량이 크게 표시될 수 있습니다.</div>
+      <div class="notice warning" role="status"><CircleAlert size={17} />{scan?.mode === 'manual'
+        ? '직접 입력한 수량으로 덱을 비교합니다. 보유 기록이 없는 카드는 부족 수량에 포함됩니다.'
+        : '스캔이 중간에 끝났거나 검토할 카드가 남아 있어 부족 수량이 크게 표시될 수 있습니다.'}</div>
     {/if}
   </section>
 
   {#if !catalogOnly && !view?.scanId}
     <section class="panel deck-empty">
       <span class="empty-icon"><Layers2 size={23} aria-hidden="true" /></span>
-      <h2>{loading ? '덱 자료를 불러오는 중' : '보유 카드 스캔이 필요합니다'}</h2>
+      <h2>{loading ? '덱 자료를 불러오는 중' : '보유 수량을 등록해 주세요'}</h2>
+      {#if !loading}<p>카드풀에서 수량을 직접 입력하거나 카드 목록을 스캔하세요.</p>{/if}
       {#if !loading && onScan}<button class="button primary" onclick={onScan}>카드 스캔으로 이동</button>{/if}
     </section>
   {:else if !selected || loading}
@@ -608,7 +611,7 @@
 {#if cardDetail}
   {@const local = artwork[cardDetail.id]}
   <CollectionCardDetail card={cardDetail} trigger={activeCard?.trigger}
-    {local} {scan} {coverage} {dropRates} {onReview}
-    quantity={catalogOnly ? undefined : collectionQuantityLabel(cardDetail.quantity, coverage)}
+    {local} {scan} {dropRates} {onReview}
+    quantity={catalogOnly && !onReview ? undefined : collectionQuantityLabel(cardDetail.quantity, coverage)}
     onClose={() => activeCard = undefined} />
 {/if}
