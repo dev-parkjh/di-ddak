@@ -13,3 +13,4 @@ release/
 /data/.game-card-web.lock
 .venv/
 __pycache__/
+.wrangler/

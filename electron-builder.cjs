@@ -14,7 +14,7 @@ module.exports = {
   electronDist: 'node_modules/electron/dist',
   npmRebuild: false,
   toolsets: { appimage: '1.0.3' },
-  files: ['electron/**', 'shared/**', 'data/decks.json', 'data/card-details.json', 'data/card-art-index.json.gz',
+  files: ['electron/**', 'shared/**', 'functions/tier-*.mjs', 'data/decks.json', 'data/card-details.json', 'data/card-art-index.json.gz',
     'data/game-card-display/print*.json', 'licenses/**', ...imageModules],
   extraResources: [
     { from: 'node_modules/@fontsource-variable/dm-sans/LICENSE', to: 'licenses/dm-sans/LICENSE' }

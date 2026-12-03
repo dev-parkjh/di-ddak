@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onDestroy, tick, untrack, type Snippet } from 'svelte';
-  import { ArrowUpRight, CircleAlert, Layers2, PackageOpen } from '@lucide/svelte';
+  import { ArrowUpRight, CircleAlert, Layers2, PackageOpen, RefreshCw } from '@lucide/svelte';
   import CodexAnalysisDialog from './components/CodexAnalysisDialog.svelte';
   import CodexIcon from './components/CodexIcon.svelte';
+  import { GAME8_TIERS, META } from '../functions/tier-schema.mjs';
+  import TierStandings from './TierStandings.svelte';
   import CardArt from './CardArt.svelte';
   import CollectionCardDetail from './CollectionCardDetail.svelte';
   import ProductArt from './ProductArt.svelte';
@@ -12,8 +14,9 @@
   import { localCardArt } from './lib/personal-art';
   import type { Art, CodexAdviceStage, CodexChoice, CodexStatus, Color, DeckCard, DeckPlan, DeckView, PackDropRates, Scan } from './model';
 
-  let { scan, coverage, codex, dropRates, scrollViewport, dockedResults = $bindable(), catalogOnly = false, onScan, onConnect, onReview }: {
+  let { scan, coverage, codex, dropRates, scrollViewport, dockedResults = $bindable(), catalogOnly = false, tierVersion, refreshingTiers, tierMessage, onRefresh, onScan, onConnect, onReview }: {
     scan: Scan | null; coverage: ScanCoverage; codex: CodexStatus; catalogOnly?: boolean; onScan?: () => void; onConnect: () => void;
+    tierVersion: number; refreshingTiers: boolean; tierMessage: string; onRefresh: () => void;
     dropRates?: PackDropRates; scrollViewport?: HTMLDivElement; dockedResults?: Snippet<[boolean]>; onReview?: (id: string) => void;
   } = $props();
 
@@ -58,7 +61,7 @@
     // The planner returns decks in order of completion using owned cards and substitutes.
     const decks = view?.decks ?? [];
     return catalogOnly || sort === 'tier' ? [...decks].sort((a, b) =>
-      (a.tier ?? Number.MAX_SAFE_INTEGER) - (b.tier ?? Number.MAX_SAFE_INTEGER)) : decks;
+      (a.tier ?? Number.MAX_SAFE_INTEGER) - (b.tier ?? Number.MAX_SAFE_INTEGER) || (a.consensusScore ?? Infinity) - (b.consensusScore ?? Infinity)) : decks;
   });
   const advice = $derived(view?.codexAnalysis?.recommendations ?? []);
   const adviceNotes = $derived(new Map(advice.map(({ deckId, note }) => [deckId, note])));
@@ -252,6 +255,7 @@
 
   $effect(() => {
     // Observe corrected scans as well as newly created ones.
+    tierVersion;
     void read(color, scan);
   });
 
@@ -349,7 +353,7 @@
 {#snippet rankBadges(deck: DeckPlan)}
   {#if deck.tier !== null || deck.masterUrl}
     <span class="deck-rank-badges">
-      {#if deck.tier !== null}<span class="deck-badge" data-tier={deck.tier}>Tier {deck.tier}</span>{/if}
+      {#if deck.tier !== null}<span class="deck-badge" data-tier={deck.tier}>{deck.combined ? '종합 ' : ''}Tier {deck.tier}</span>{/if}
       {#if deck.masterUrl}
         <span class="deck-badge deck-badge-master" title="마스터 도달 기록이 공개된 덱">Master</span>
       {/if}
@@ -372,14 +376,31 @@
         {:else}
           <p>메인 {50 - selected.mainMissing}/50장 · 디지타마 {selected.eggs - selected.missingEggs}/{selected.eggs}장</p>
         {/if}
+        {#if selected.game8Tier !== undefined}
+          <div class="tier-comparison">
+            <button class="text-button" onclick={() => open(META)}>
+              Digimon Lines · {selected.linesTier === null ? '대응 티어 미확인' : `Tier ${selected.linesTier ?? selected.tier}`} <ArrowUpRight size={12} />
+            </button>
+            <button class="text-button" onclick={() => open(GAME8_TIERS)}>
+              Game8 · {selected.game8Tier ? `Tier ${selected.game8Tier}` : '대응 티어 미확인'} <ArrowUpRight size={12} />
+            </button>
+            {#if selected.linesTier !== null && selected.game8Tier && (selected.linesTier ?? selected.tier) !== selected.game8Tier}<small>티어 평가 다름</small>{/if}
+          </div>
+          {#if selected.tierUrl}<p>같은 계열의 덱을 기준으로 한 티어입니다.</p>{/if}
+        {/if}
         <div class="deck-references">
           <button class="text-button" onclick={() => open(selected.url)}>
-            {selected.masterUrl === selected.url ? '마스터 도달 기록' : '덱 출처'} <ArrowUpRight size={13} />
+            {selected.masterUrl === selected.url ? '마스터 도달 기록' : 'Digimon Lines 구성표'} <ArrowUpRight size={13} />
           </button>
-          {#if selected.masterUrl && selected.masterUrl !== selected.url}
+          {#if selected.masterSample}
+            <button class="text-button" onclick={() => open(selected.masterSample!.url)}>
+              Card Nexus 마스터 덱 · 메인 {selected.masterSample.overlap}/50장 일치 <ArrowUpRight size={13} />
+            </button>
+          {/if}
+          {#if selected.masterUrl && selected.masterUrl !== selected.url && !selected.masterSample}
             <button class="text-button" onclick={() => open(selected.masterUrl!)}>마스터 도달 기록 <ArrowUpRight size={13} /></button>
           {/if}
-          {#if selected.guide}<button class="text-button" onclick={() => open(selected.guide!)}>원본 가이드 <ArrowUpRight size={13} /></button>{/if}
+          {#if selected.guide}<button class="text-button" onclick={() => open(selected.guide!)}>Game8 구성표{selected.recipeCheck === 'match' ? ' · 매수 일치' : selected.recipeCheck === 'different' ? ' · 구성 차이' : ' · 대조 미확인'} <ArrowUpRight size={13} /></button>{/if}
         </div>
       </div>
       {#if !catalogOnly}
@@ -393,6 +414,12 @@
       {/if}
     </div>
 
+    {#if !catalogOnly && selected.replaceable}
+      <details class="substitute-method">
+        <summary>대체 적합도 계산 기준</summary>
+        <p>색상·종류와 디지몬 레벨이 맞으면 40점, 원본 효과 역할 일치 비율에 최대 40점, 세부 특성 일치 비율에 최대 20점을 더합니다. 자료가 없는 항목은 0점입니다. 이 수치는 카드 유사도를 추정하며 실제 승률은 측정하지 않습니다.</p>
+      </details>
+    {/if}
     {#if note}<div class="deck-advice"><CodexIcon label="Codex 분석" /><p>{note}</p></div>{/if}
     {#if !catalogOnly}
       <div class="result-tabs deck-tabs" aria-label="덱 상세 보기">
@@ -450,14 +477,14 @@
                 {/if}
                 {#if line.substitutes.length}
                   <div class="substitutes">
-                    <small>보유 대체 카드</small>
+                    <small>보유 대체 카드 · 추정 적합도</small>
                     {#each line.substitutes as alternative (alternative.card.id)}
                       <button type="button" class="card-detail-trigger substitute" aria-haspopup="dialog"
                         aria-label={`${alternative.card.name} ${alternative.card.id} 상세 보기`}
                         onclick={(event) => showCard(alternative.card, event.currentTarget)}>
                         <CardArt card={alternative.card} local={artwork[alternative.card.id]} measuring={preview} />
                         <span>
-                          <strong>{alternative.card.name} {alternative.count}장</strong>
+                          <strong>{alternative.card.name} {alternative.count}장{#if alternative.efficiency !== undefined}<b class="substitute-score"> {alternative.efficiency}%</b>{/if}</strong>
                           <small>{alternative.card.id} · {alternative.basis.join(' · ')}</small>
                         </span>
                       </button>
@@ -499,6 +526,15 @@
 
 <div class="deck-workspace">
   <section class="panel deck-toolbar" aria-label="덱 추천 필터와 도구">
+    <div class="tier-refresh">
+      <div>
+        <button class="button outline" disabled={refreshingTiers || analyzing} onclick={onRefresh}>
+          <RefreshCw size={15} aria-hidden="true" /> {refreshingTiers ? '서버 확인 중…' : '티어덱 갱신'}
+        </button>
+        {#if view}<small>{view.publicTierAt ? '마지막 서버 갱신' : '기본 자료 기준'} <time datetime={view.fetchedAt}>{new Date(view.fetchedAt).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' })}</time></small>{/if}
+      </div>
+      <small role="status">{tierMessage}</small>
+    </div>
     <div class="deck-filter">
       <div class="color-options" role="group" aria-label="덱 색상">
         {#each colors as option (option.id)}
@@ -540,6 +576,12 @@
     {/if}
   </section>
 
+  {#if view?.standings?.length}
+    <TierStandings rows={view.standings} checked={view.checkedSources ?? []} openSource={open} />
+    {#if view.recipeFetchedAt && view.recipeFetchedAt !== view.fetchedAt}
+      <p class="notice warning">덱 구성표는 {new Date(view.recipeFetchedAt).toLocaleDateString('ko-KR')}에 확인한 자료입니다.</p>
+    {/if}
+  {/if}
   {#if !catalogOnly && !view?.scanId}
     <section class="panel deck-empty">
       <span class="empty-icon"><Layers2 size={23} aria-hidden="true" /></span>

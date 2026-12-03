@@ -1,3 +1,4 @@
+import { masterUrlFor } from '../functions/tier-schema.mjs';
 import { canonicalCardId, cardImage, products } from '../shared/card-data.mjs';
 
 const CP = { C: 40, U: 80, R: 200, SR: 800, SEC: 2400 };
@@ -59,7 +60,11 @@ function similarity(original, alternative) {
     original.level ? `같은 색상 · Lv.${original.level}` : '같은 색상과 카드 종류',
     ...roles.slice(0, 2).map((role) => ROLES[role]), ...traits.slice(0, 1)
   ];
-  return { score: roles.length * 4 + traits.length * 3, basis };
+  // Base slot compatibility, then coverage of the original card's recorded roles and specific traits.
+  const originalTraits = original.traits.filter(trait => !GENERAL_TRAITS.has(trait));
+  const efficiency = Math.round(40 + (original.roles.length ? 40 * roles.length / original.roles.length : 0)
+    + (originalTraits.length ? 20 * traits.length / originalTraits.length : 0));
+  return { efficiency, basis };
 }
 
 function totalCosts(lines, includeReplacements) {
@@ -82,6 +87,7 @@ export function makePlans(feed, officialCatalog, collection, color) {
     owned.set(id, (owned.get(id) ?? 0) + card.quantity);
   }
   const plans = [];
+  const standings = new Map(feed.standings?.map(row => [row.id, row]));
   for (const deck of feed.decks) {
     if (color && !deck.colors.includes(color)) continue;
     const required = new Map();
@@ -108,13 +114,15 @@ export function makePlans(feed, officialCatalog, collection, color) {
         const card = directory.get(id);
         const match = count > 0 ? similarity(line.card, card) : null;
         return match ? [{ card, count, ...match }] : [];
-      }).sort((a, b) => b.score - a.score || b.count - a.count || a.card.id.localeCompare(b.card.id));
+      }).sort((a, b) => b.efficiency - a.efficiency || b.count - a.count || a.card.id.localeCompare(b.card.id));
       let left = line.missing;
       for (const candidate of candidates.slice(0, 2)) {
         const count = Math.min(left, candidate.count);
         if (!count) break;
         available.set(candidate.card.id, candidate.count - count);
-        line.substitutes.push({ card: candidate.card, count, basis: candidate.basis });
+        const adopted = deck.masterCounts?.[candidate.card.id];
+        if (adopted) candidate.basis.push(`같은 계열 마스터 덱에 ${adopted}장 채용`);
+        line.substitutes.push({ card: candidate.card, count, efficiency: candidate.efficiency, basis: candidate.basis });
         left -= count;
       }
     }
@@ -141,8 +149,17 @@ export function makePlans(feed, officialCatalog, collection, color) {
       }
     }
     const sources = [...acquisition.values()].sort((a, b) => b.remainingCopies - a.remainingCopies || b.missingCopies - a.missingCopies);
-    plans.push({ id: deck.id, name: deck.name, colors: deck.colors, tier: deck.tier, style: deck.style, masterUrl: deck.masterUrl,
-      url: deck.url, guide: deck.guide, hero, lines, mainMissing, eggs, missingEggs, replaceable, coreMissing,
+    const masterSample = deck.masterCounts ? {
+      url: masterUrlFor(deck.id),
+      overlap: sum(line => line.egg ? 0 : Math.min(line.need, deck.masterCounts[line.card.id] ?? 0))
+    } : null;
+    const archetype = deck.archetypeId ?? deck.id;
+    const consensus = standings.get(archetype);
+    const linesTier = feed.reports ? feed.reports.lines?.[archetype] ?? null : deck.tier;
+    const game8Tier = feed.reports ? feed.reports.game8?.[archetype] ?? null : deck.game8Tier;
+    const tier = feed.reports ? consensus?.tier ?? null : deck.tier;
+    plans.push({ linesTier, consensusScore: consensus?.score, combined: Boolean(feed.reports), masterSample, id: deck.id, name: deck.name, colors: deck.colors, tier, style: deck.style, masterUrl: deck.masterUrl,
+      url: deck.url, guide: deck.guide, game8Tier, recipeCheck: deck.recipeCheck, tierUrl: deck.tierUrl, hero, lines, mainMissing, eggs, missingEggs, replaceable, coreMissing,
       cost, adaptedCost, sources });
   }
   return plans.sort((a, b) => (a.mainMissing + a.missingEggs - a.replaceable) - (b.mainMissing + b.missingEggs - b.replaceable)
@@ -157,7 +174,7 @@ export function adviceCandidates(decks) {
     replaceable: deck.replaceable, cp: deck.adaptedCost.cp, unknownCost: deck.adaptedCost.unknown,
     cards: deck.lines.filter((line) => line.missing && (line.core || line.substitutes.length)).slice(0, 14).map((line) => ({
       name: line.card.name, id: line.card.id, missing: line.missing, core: line.core,
-      alternatives: line.substitutes.map((sub) => ({ name: sub.card.name, id: sub.card.id, count: sub.count, overlap: sub.basis }))
+      alternatives: line.substitutes.map((sub) => ({ name: sub.card.name, id: sub.card.id, count: sub.count, similarityPercent: sub.efficiency, overlap: sub.basis }))
     }))
   }));
 }

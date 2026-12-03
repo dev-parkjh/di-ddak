@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "di-ddak-tier-feed",
+  "main": "index.mjs",
+  "compatibility_date": "2026-11-01",
+  "durable_objects": {
+    "bindings": [{ "name": "TIER_CACHE", "class_name": "TierCacheObject" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TierCacheObject"] }]
+}

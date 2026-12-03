@@ -1,16 +1,9 @@
-export const CARD_ID = /^(?=[A-Z0-9-]*[A-Z])[A-Z]{1,4}\d{0,3}-\d{2,4}$/;
-// Community deck lists sometimes use BD01-08 and SD01-02 for BD1-008 and SD1-02.
-export function canonicalCardId(id) {
-  const match = /^(BD|SD)(\d{1,3})-(\d{2,3})$/.exec(id);
-  return match ? match[1] + Number(match[2]) + '-' + String(Number(match[3])).padStart(match[1] === 'BD' ? 3 : 2, '0') : id;
-}
+export { CARD_ID, canonicalCardId, META, COLORS } from '../functions/tier-schema.mjs';
 export const RARITIES = ['C', 'U', 'R', 'SR', 'SEC', 'P'];
 
-export const META = 'https://digimon-lines.com/alysion';
 export const CARDS = 'https://alysion.gg/cards/';
 export const RELEASE = 'https://digimon-alysion.com/en/news/011.php';
 export const CRAFT = 'https://game8.jp/digimonalysion/833673';
-export const COLORS = ['Red', 'Blue', 'Yellow', 'Green', 'Black', 'Purple', 'White'];
 const GAME_ASSETS = 'https://digimon-alysion.com/en/images/news/011/';
 
 const featured = {

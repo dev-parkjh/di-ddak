@@ -77,6 +77,16 @@ GitHub Free의 공개 저장소에서 사용할 수 있습니다. 비공개 저�
 
 Electron은 웹과 같은 Firebase 설정을 사용합니다. 업데이트된 설치 앱에서 **Google로 로그인**을 누르면 기본 브라우저에서 계정을 선택할 수 있습니다.
 
+### 공용 티어덱 서버
+
+티어덱은 로그인 여부와 관계없이 같은 Cloudflare Worker를 사용합니다. 사이트는 GitHub Pages에서 제공하고, Worker에 연결된 SQLite Durable Object 한 곳에 결과와 마지막 성공 시각을 저장합니다. 무료 플랜의 사용량 한도 안에서 운영할 수 있습니다. [Cloudflare Durable Objects 요금](https://developers.cloudflare.com/durable-objects/platform/pricing/)
+
+1. `npm ci --prefix functions`로 서버 의존성을 설치합니다. 로컬에서는 별도 터미널에서 `npm --prefix functions run dev`를 실행하면 개발 화면이 `http://127.0.0.1:8787/api/tier-decks`에 연결됩니다.
+2. Cloudflare 계정으로 `npm --prefix functions run deploy`를 실행합니다. Wrangler가 Worker를 배포하고 설정된 Durable Object를 연결합니다.
+3. GitHub Actions 저장소 변수 `VITE_TIER_API_URL`에 배포 주소와 경로를 함께 등록합니다. 예를 들어 `https://di-ddak-tier-feed.<계정 서브도메인>.workers.dev/api/tier-decks`입니다. 기존 Pages 워크플로를 다시 실행하면 공개 웹과 그 페이지를 사용하는 PC 앱이 같은 서버를 사용합니다. Docker 빌드와 로컬 개발에도 같은 변수를 지정할 수 있습니다.
+
+접속 시에는 저장된 결과만 조회합니다. 첫 **티어덱 갱신** 요청 또는 마지막 성공 후 1시간 이상 경과한 요청이 수집을 시작합니다. 동시에 들어온 요청들은 같은 수집 결과를 받습니다. 수집이 실패하면 서버는 마지막 성공 자료와 시각을 보존하고 5분 뒤부터 재시도를 허용합니다. 첫 수집 전이나 서버에 연결할 수 없을 때에는 앱에 포함된 기본 자료를 볼 수 있습니다.
+
 ### 로컬 미리보기와 선택 배포 방식
 
 - **Docker 없이 미리보기**는 `npm ci` 후 `npm run preview:public`을 실행하고 [공개 웹 미리보기](http://127.0.0.1:4174)를 엽니다. 현재 PC용 설치 파일도 시험하려면 먼저 `npm run desktop:package`를 실행하세요. 미리보기 명령이 `release/`의 설치 파일을 연결합니다.
@@ -136,7 +146,13 @@ npm run web
 3. **전체 덱**에서 구성표를, **획득처**에서 공식 팩과 스타터·엔트리 덱을 확인합니다. 스타터·엔트리 덱의 미션 비용은 CP와 별도로 표시합니다.
 4. Electron 앱 상단 **Codex**에서 ChatGPT로 로그인한 뒤 **Codex로 분석**을 누르면, 현재 색상의 후보에서 보유율과 부족한 핵심 카드를 비교해 한국어 추천 이유를 생성합니다. 이 버튼을 누르면 후보 덱 이름, 부족 수량, 예상 CP와 대체 후보가 Codex에 전달됩니다.
 
-- 티어는 [Digimon Lines의 커뮤니티 목록](https://digimon-lines.com/alysion)을 사용합니다. 당시 공개된 일반 메인 덱 50장과 디지타마 0~5장으로 검증한 구성만 표시합니다.
+- **티어덱 갱신**을 누르면 모든 사용자가 공유하는 서버 자료를 받습니다. 덱 목록의 **마지막 서버 갱신**은 수집에 성공한 시각입니다. 앱에 포함된 자료를 보고 있을 때는 **기본 자료 기준**으로 표시합니다.
+- **전체 덱 종합 티어**에서 상위 5종과 전체 덱 계열을 볼 수 있습니다. 덱을 펼치면 출처별 원래 티어, 대회 최고 순위, 마스터 게시 건수를 확인할 수 있습니다. 구성표가 없는 계열도 순위표에 포함합니다. 추천 덱의 **종합 Tier**와 티어 정렬은 이 집계 결과를 사용합니다.
+- 가이드 6곳을 대조합니다. Game8 자료나 같은 출시 환경 표를 반복 반영하는 영향을 줄이기 위해 Digimon Lines·Game8·GachaGo는 한 자료군 안에서 평균을 냅니다. Gamerch, Simbozz, StashGG는 각각 한 표입니다. [Digimon Lines](https://digimon-lines.com/alysion) · [Game8](https://game8.jp/digimonalysion/727884) · [GachaGo](https://gachago.com/en/guides/digimon-alysion-tier-list) · [Gamerch](https://gamerch.com/digimon-alysion/1036536) · [Simbozz 12월 티어표](https://simbozz.gg/news/digimon-alysion-tier-list-december-2026) · [StashGG](https://stashgg.com/digimon-alysion/tier-list/)
+- 대회는 LDCC Shardbreaker #1의 덱별 최고 성적을 사용합니다. 4강까지 1, 8강까지 2로 환산하고 같은 대회를 기준으로 한 가이드와 한 자료군으로 묶습니다. 11월 29일 DigimonCard.io 모의전 결과를 정리한 DigimonAlysion.app에는 반 표를 줍니다. [AlysionCards 대회 결과](https://alysioncards.com/guides/ldcc-1-top8) · [DigimonAlysion.com 대회 기반 티어표](https://digimonalysion.com/tier-list) · [DigimonAlysion.app 모의전](https://digimonalysion.app/tier-list)
+- Card Nexus 한국어 덱 목록에서 계열을 식별한 Master 게시물의 고유 덱 URL을 셉니다. 계열이 4개 이상이면 게시 건수 상위 25%·다음 25%·나머지를 각각 1·2·3으로 환산해 반 표로 반영합니다. 이 표본은 랭크 도달 사례를 보여주며 전체 래더 점유율이나 승률을 측정하지 않습니다. [Card Nexus 한국어 덱 목록](https://cardnexus.app/ko/digimon/decks/)
+- 종합 티어는 가이드나 대회를 포함한 두 자료군 이상이 있을 때 환산 평균을 반올림합니다. 미등재·조회 실패는 감점하지 않습니다. 덱 상세에서는 Digimon Lines와 Game8의 구성표를 카드 번호별 매수까지 대조합니다.
+- 같은 계열의 Card Nexus 마스터 레시피가 확인되면 메인 50장 중 겹치는 매수와 보유 대체 후보의 실제 채용 매수를 표시합니다. 대체 적합도는 색상·종류·레벨 일치 40점, 원본의 효과 역할 일치 비율 40점, 세부 특성 일치 비율 20점을 합한 추정치입니다. 효과나 특성 정보가 비어 있는 항목은 0점입니다.
 - 카드 색상·유형과 스타터·엔트리 수록 목록은 [Alysion GG](https://alysion.gg/decks/)를 참고합니다. [반다이 공식 출시 공지](https://digimon-alysion.com/en/news/011.php)에서 앱의 덱 미션과 키 가격을 확인했습니다. 이미지에는 공식 알리시온 아트, 반다이 실물 카드 아트, 일부 Alysion GG 이미지가 표시됩니다.
 - 일반판 합성 CP는 [Game8의 게임 내 확인 자료](https://game8.jp/digimonalysion/833673)를 기준으로 계산합니다. 합성 비용을 확인할 수 없는 카드는 별도로 셉니다. 팩 수록 표시는 무작위 팩에서 획득 가능한 카드라는 의미입니다.
 - 설치형 앱의 Codex 인증은 공식 CLI와 운영체제 자격 증명 저장소를 사용합니다. 보유량·대체 수량·비용 계산은 로그인 없이 이용할 수 있습니다.

@@ -1,10 +1,10 @@
 import { load } from 'cheerio';
+import { fetchTierSnapshot } from '../functions/tier-feed.mjs';
 import { CARD_ID, RARITIES, fetchCatalog } from './catalog.mjs';
 
-import { CARDS, COLORS, FIXED, META, cardImage } from '../shared/card-data.mjs';
+import { CARDS, COLORS, FIXED, cardImage } from '../shared/card-data.mjs';
 export { CARDS, COLORS, CRAFT, META, RELEASE, cardImage, products } from '../shared/card-data.mjs';
 
-const CARD_TYPES = { D: 'Digimon', E: 'Digi-Egg', T: 'Tamer', O: 'Option' };
 const ROLES = [
   ['blocker', /\bblocker\b/], ['jamming', /\bjamming\b/], ['draw', /\bdraw\b/],
   ['memory', /gain [^.]{0,35}memory|memory to [0-9]/], ['recovery', /recovery|top card of your deck [^.]{0,24}security/],
@@ -45,52 +45,10 @@ function readCards($) {
   return cards;
 }
 
-function readDeck($, slug, tier) {
-  const page = JSON.parse($('script#__NEXT_DATA__').text()).props?.pageProps?.deck;
-  if (!page || page.slug !== slug || !Array.isArray(page.cards) || !Array.isArray(page.colors)) return null;
-  const colors = page.colors.filter((color) => COLORS.includes(color));
-  if (!colors.length || typeof page.name !== 'string') return null;
-  const seen = new Set();
-  const entries = [];
-  for (const item of page.cards) {
-    const type = CARD_TYPES[item.type];
-    if (!CARD_ID.test(item.id) || seen.has(item.id) || !Number.isInteger(item.count)
-        || item.count < 1 || item.count > 4 || !type) return null;
-    seen.add(item.id);
-    entries.push({ id: item.id, count: item.count, egg: item.type === 'E', name: String(item.name).slice(0, 100),
-      type, colors: Array.isArray(item.colors) ? item.colors.filter((color) => COLORS.includes(color)) : [],
-      level: Number(item.level) || null });
-  }
-  const total = (egg) => entries.filter((entry) => entry.egg === egg).reduce((sum, entry) => sum + entry.count, 0);
-  if (total(false) !== 50 || total(true) > 5) return null;
-  return {
-    id: slug, name: page.name.slice(0, 100), colors, tier,
-    style: String(page.style ?? '').slice(0, 32), cards: entries,
-    core: Array.isArray(page.keyCards) ? page.keyCards.map((card) => card.id).filter((id) => seen.has(id)) : [],
-    url: `${META}/decks/${slug}`,
-    guide: /^https:\/\/game8\.jp\/digimonalysion\/\d+$/.test(page.source) ? page.source : null
-  };
-}
-
 export async function fetchDeckFeed(signal) {
-  const [index, metadata, official] = await Promise.all([html(META, signal), html(CARDS, signal), fetchCatalog()]);
+  const [tierData, metadata, official] = await Promise.all([fetchTierSnapshot(signal), html(CARDS, signal), fetchCatalog()]);
+  if (!tierData.decks.length) throw new Error('티어덱 구성표를 갱신하지 못했습니다.');
   const cards = readCards(metadata);
-  const candidates = index('section.alysion-tier').toArray().flatMap((section) => {
-    const tier = Number(index(section).find('h2').text().match(/^Tier\s+(\d+)/i)?.[1]);
-    if (![1, 2, 3].includes(tier)) return [];
-    return index(section).find('a.alysion-deck-tile').toArray().flatMap((node) => {
-      const slug = index(node).attr('href')?.match(/^\/alysion\/decks\/([a-z0-9-]{2,80})\/?$/)?.[1];
-      return slug ? [{ slug, tier }] : [];
-    });
-  }).slice(0, 36);
-  if (!candidates.length) throw new Error('검증할 수 있는 티어 덱 페이지가 없습니다.');
-  const results = await Promise.allSettled(candidates.map(async ({ slug, tier }) =>
-    readDeck(await html(`${META}/decks/${slug}`, signal), slug, tier)));
-  signal?.throwIfAborted();
-  const decks = results.flatMap((result) => result.status === 'fulfilled' && result.value ? [result.value] : []);
-  if (decks.length < 6 || COLORS.slice(0, 6).some((color) => !decks.some((deck) => deck.colors.includes(color)))) {
-    throw new Error('6개 색상을 모두 포함하는 완성 덱 목록을 확인하지 못했습니다.');
-  }
   const structures = {};
   for (const [id, , slug] of FIXED) {
     structures[id] = { url: `https://alysion.gg/decks/lists/${slug}/`, cards: {} };
@@ -111,8 +69,5 @@ export async function fetchDeckFeed(signal) {
       || Object.values(structures).some((structure) => !Object.keys(structure.cards).length)) {
     throw new Error('스타터·엔트리 덱 구성표를 모두 확인하지 못했습니다.');
   }
-  const match = index('main').text().match(/Last update:\s*(\d{1,2}\s+[A-Za-z]+\s+\d{4})/i);
-  const published = Date.parse(match ? `${match[1]} UTC` : '');
-  return { fetchedAt: new Date().toISOString(), publishedAt: Number.isNaN(published) ? null : new Date(published).toISOString().slice(0, 10),
-    cards, decks, structures, official };
+  return { ...tierData, cards, structures, official };
 }

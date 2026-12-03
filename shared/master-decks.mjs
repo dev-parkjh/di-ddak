@@ -1,9 +1,11 @@
+import { combinedStandings } from '../functions/tier-consensus.mjs';
+import { masterSlugs, masterUrlFor } from '../functions/tier-schema.mjs';
 import { canonicalCardId } from './card-data.mjs';
 
 // Card Nexus Hall of Masters recipes with a full list and a linked rank screenshot.
 const recipes = [
   {
-    slug: 'x-red-rubeusdramon-gigadrillblo', tierDeckId: 'red-rubeusdramon',
+    tierDeckId: 'red-rubeusdramon',
     name: 'Red Rubeusdramon', color: 'Red', keyCard: 'BD1-006',
     counts: {
       'BD1-001': 2, 'BD1-002': 4, 'BD1-003': 2, 'BD1-005': 3, 'BD1-006': 3, 'BD1-010': 2,
@@ -13,7 +15,7 @@ const recipes = [
     }
   },
   {
-    slug: 'x-blue-yukinamon-jaggitcg', tierDeckId: 'blue-yukinamon',
+    tierDeckId: 'blue-yukinamon',
     name: 'Blue Yukinamon / Omnimon', color: 'Blue', keyCard: 'SD2-05',
     counts: {
       'BD2-001': 3, 'BD2-002': 4, 'BD2-004': 4, 'BD2-008': 2,
@@ -23,7 +25,7 @@ const recipes = [
     }
   },
   {
-    slug: 'x-yellow-wargreymon-kyrios99999', tierDeckId: 'yellow-wargreymon',
+    tierDeckId: 'yellow-wargreymon',
     name: 'Yellow WarGreymon / Valdur Arm', color: 'Yellow', keyCard: 'BT4-048',
     counts: {
       'BD4-002': 1, 'BT1-062': 2, 'BT1-087': 3, 'BT2-034': 2, 'BT2-098': 2,
@@ -33,7 +35,7 @@ const recipes = [
     }
   },
   {
-    slug: 'x-green-nidhoggmon-bancho-wi5pv345xx13', tierDeckId: 'green-nidhoggmon',
+    tierDeckId: 'green-nidhoggmon',
     name: 'Green Nidhoggmon / Bancho', color: 'Green', keyCard: 'BT4-062',
     counts: {
       'BD4-006': 3, 'BT1-007': 4, 'BT1-067': 4, 'BT1-071': 4, 'BT1-074': 4, 'BT1-089': 4,
@@ -42,7 +44,7 @@ const recipes = [
     }
   },
   {
-    slug: 'x-black-zephagamon-hiromunmhr', tierDeckId: 'black-zephagamon',
+    tierDeckId: 'black-zephagamon',
     name: 'Black Zephagamon / Craniamon', color: 'Black', keyCard: 'BD3-007',
     counts: {
       'BD2-006': 3, 'BD3-001': 4, 'BD3-003': 4, 'BD3-004': 2, 'BD3-005': 3, 'BD3-007': 4, 'BD3-008': 3,
@@ -51,7 +53,7 @@ const recipes = [
     }
   },
   {
-    slug: 'x-purple-plutomon-nitochopa', tierDeckId: 'purple-metalgarurumon-plutomon',
+    tierDeckId: 'purple-metalgarurumon-plutomon',
     name: 'Purple Plutomon', color: 'Purple', keyCard: 'BT4-089',
     counts: {
       'BD4-007': 4, 'BD4-010': 4, 'BT2-008': 4, 'BT2-069': 4, 'BT2-072': 2, 'BT2-074': 4,
@@ -66,15 +68,18 @@ function recipeKey(cards) {
 }
 
 /**
- * @param {{ cards: Record<string, { type: string }>, decks: {
- *   id: string, tier: number | null, url: string, guide: string | null, masterUrl?: string, cards: { id: string, count: number }[]
+ * @param {{ reports?: Record<string, unknown>, recipeFetchedAt?: string, fetchedAt: string, publishedAt: string | null, cards: Record<string, { type: string }>, decks: {
+ *   id: string, tier: number | null, url: string, guide: string | null, masterUrl?: string, game8Tier?: number | null, masterCounts?: Partial<Record<string, number>> | null, cards: { id: string, count: number }[]
  * }[] }} feed
  */
 export function withMasterDecks(feed) {
   const cardIndex = new Map(Object.entries(feed.cards).map(([id, card]) => [canonicalCardId(id), card]));
-  const tierByDeckId = new Map(feed.decks.map(deck => [deck.id, deck.tier]));
+  const byId = new Map(feed.decks.map(deck => [deck.id, deck]));
   const masterDecks = new Map();
-  for (const { slug, tierDeckId, name, color, keyCard, counts } of recipes) {
+  for (const { tierDeckId, name, color, keyCard, counts: savedCounts } of recipes) {
+    const archetype = byId.get(tierDeckId);
+    const slug = masterSlugs[tierDeckId];
+    const counts = archetype?.masterCounts ?? savedCounts;
     const cards = Object.entries(counts).flatMap(([id, count]) => {
       const card = cardIndex.get(id);
       return card ? [{ ...card, id, count, egg: card.type === 'Digi-Egg' }] : [];
@@ -82,9 +87,9 @@ export function withMasterDecks(feed) {
     const mainCount = cards.reduce((total, card) => total + (card.egg ? 0 : card.count), 0);
     const eggCount = cards.reduce((total, card) => total + (card.egg ? card.count : 0), 0);
     if (cards.length !== Object.keys(counts).length || mainCount !== 50 || eggCount > 5) continue;
-    const url = `https://cardnexus.app/digimon/decks/${slug}`;
+    const url = masterUrlFor(tierDeckId);
     masterDecks.set(recipeKey(cards), {
-      id: `master-${slug.slice(2)}`, name, colors: [color], tier: tierByDeckId.get(tierDeckId) ?? null, style: '',
+      id: `master-${slug.slice(2)}`, archetypeId: tierDeckId, name, colors: [color], tier: archetype?.tier ?? null, tierUrl: archetype?.url, game8Tier: archetype?.game8Tier, style: '',
       cards, core: [keyCard], url, guide: null, masterUrl: url
     });
   }
@@ -96,5 +101,5 @@ export function withMasterDecks(feed) {
     masterDecks.delete(key);
     return { ...deck, masterUrl: master.masterUrl };
   });
-  return { ...feed, decks: [...decks, ...masterDecks.values()] };
+  return { ...feed, standings: combinedStandings(feed.reports), decks: [...decks, ...masterDecks.values()] };
 }

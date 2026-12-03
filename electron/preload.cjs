@@ -4,7 +4,7 @@ const invoke = (channel) => (...args) => ipcRenderer.invoke(channel, ...args);
 contextBridge.exposeInMainWorld('scanner', {
   platform: process.platform,
   decks: invoke('decks'),
-  refreshDecks: invoke('refresh-decks'),
+  usePublicTier: invoke('use-public-tier'),
   openDeckSource: invoke('open-deck-source'),
   codexStatus: invoke('codex-status'),
   codexModels: invoke('codex-models'),

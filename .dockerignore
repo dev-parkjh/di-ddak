@@ -27,3 +27,6 @@ public/downloads/
 !docker/nginx.conf
 !data/game-card-web/
 !data/game-card-web/**
+
+!functions/
+!functions/tier-*.mjs

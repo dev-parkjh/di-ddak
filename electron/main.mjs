@@ -12,7 +12,9 @@ import { reviewedPrinting } from '../shared/card-printings.mjs';
 import { manualCardId } from '../shared/collection.mjs';
 import { parseScanSnapshot, readScanJson, sameScanContents } from '../shared/scan-snapshot.mjs';
 import { CARD_ID, fetchCatalog, parseSupplement } from './catalog.mjs';
-import { CARDS, COLORS, CRAFT, META, RELEASE, products, fetchDeckFeed } from './deck-feed.mjs';
+import { CARDS, COLORS, CRAFT, META, RELEASE, products } from './deck-feed.mjs';
+import { metaSources } from '../functions/tier-consensus.mjs';
+import { masterUrlFor, parseTierSnapshot } from '../functions/tier-schema.mjs';
 import { makePlans } from './deck-plan.mjs';
 import { deckAdviceInput, readDeckAdvice, saveDeckAdvice } from './deck-advice.mjs';
 import { withMasterDecks } from '../shared/master-decks.mjs';
@@ -40,7 +42,6 @@ let scans = deviceScans;
 let cloudKey = 'current';
 let googleJob;
 let cloudWriting = false;
-const deckCache = join(root, 'deck-data.json');
 const deckAdviceCache = join(root, 'codex-deck-advice.json');
 const deckSnapshot = fileURLToPath(new URL('../data/decks.json', import.meta.url));
 const thumbnailCache = join(root, 'thumbnails.json');
@@ -54,7 +55,7 @@ let official;
 let supplemental;
 let catalogJob;
 let deckFeed;
-let feedJob;
+let publicTierAt;
 let adviceJob;
 const codex = new CodexConnection(root, (url) => shell.openExternal(url), (status) => {
   if (window && !window.isDestroyed()) window.webContents.send('codex-changed', status);
@@ -284,7 +285,8 @@ function getDecks(color) {
       scanId: current?.id ?? null,
       incomplete: Boolean(current && (!current.captureComplete
         || current.items.some((item) => !item.excluded && (item.reason || !item.analyzed)))),
-      publishedAt: deckFeed.publishedAt, fetchedAt: deckFeed.fetchedAt,
+      standings: deckFeed.standings, checkedSources: Object.keys(deckFeed.reports ?? {}), recipeFetchedAt: deckFeed.recipeFetchedAt,
+      publicTierAt, publishedAt: deckFeed.publishedAt, fetchedAt: deckFeed.fetchedAt,
       decks, sources: { meta: META, cards: CARDS, crafting: CRAFT, official: RELEASE }
     },
     input: deckAdviceInput(deckAdviceCache, color, collectionSnapshot, decks)
@@ -297,19 +299,16 @@ handle('decks', async (color) => {
   const recommendations = await readDeckAdvice(input).catch(() => []);
   return { ...view, codexAnalysis: { key: input.key, recommendations } };
 });
-handle('refresh-decks', async () => {
-  if (!feedJob) {
-    feedJob = fetchDeckFeed().then(async (feed) => {
-      await writeJson(deckCache, feed);
-      deckFeed = withMasterDecks(feed);
-      if (!official.updatedAt || official.updatedAt < feed.official.updatedAt) official = feed.official;
-    }).finally(() => { feedJob = null; });
-  }
-  await feedJob;
+handle('use-public-tier', (payload) => {
+  const tier = parseTierSnapshot(payload);
+  if (publicTierAt && tier.fetchedAt <= publicTierAt) return false;
+  deckFeed = withMasterDecks({ ...deckFeed, ...tier });
+  publicTierAt = tier.fetchedAt;
+  return true;
 });
 handle('open-deck-source', async (url) => {
-  const allowed = new Set([META, CARDS, CRAFT, RELEASE,
-    ...deckFeed.decks.flatMap((deck) => [deck.url, deck.guide, deck.masterUrl]),
+  const allowed = new Set([...metaSources.map(s => s.url), META, CARDS, CRAFT, RELEASE,
+    ...deckFeed.decks.flatMap((deck) => [deck.url, deck.guide, deck.masterUrl, deck.masterCounts && masterUrlFor(deck.id)]),
     ...Object.values(products).map((product) => product.url),
     ...Object.values(deckFeed.structures).map((deck) => deck.url)
   ]);
@@ -541,9 +540,7 @@ app.whenReady().then(async () => {
   official = await readJson(join(root, 'official.json'), { updatedAt: null, cards: [] });
   supplemental = await readJson(join(root, 'supplement.json'), []);
   current = await latestRun(scans);
-  const storedDeckFeed = await readJson(deckCache, null).catch(() => null);
-  deckFeed = withMasterDecks(storedDeckFeed?.official && Array.isArray(storedDeckFeed.decks) && storedDeckFeed.cards && storedDeckFeed.structures
-    ? storedDeckFeed : await readJson(deckSnapshot, null));
+  deckFeed = withMasterDecks(await readJson(deckSnapshot, null));
   if (deckFeed.official && (!official.cards.length || !Array.isArray(official.cards[0].packs)
       || official.updatedAt < deckFeed.official.updatedAt)) official = deckFeed.official;
   await createWindow();

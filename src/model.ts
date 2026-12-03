@@ -42,16 +42,21 @@ export type DeckCard = {
 };
 export type DeckLine = {
   card: DeckCard; need: number; owned: number; missing: number; egg: boolean; core: boolean;
-  substitutes: { card: DeckCard; count: number; basis: string[] }[];
+  substitutes: { card: DeckCard; count: number; efficiency?: number; basis: string[] }[];
 };
+export type MetaStanding = { id: string; score: number | null; tier: number | null; groups: number; masters: number; observations: { source: string; value: number }[] };
 export type DeckPlan = {
   id: string; name: string; colors: Color[]; tier: number | null; style: string; url: string; guide: string | null; masterUrl?: string;
+  combined?: boolean; consensusScore?: number; linesTier?: number | null;
+  masterSample?: { url: string; overlap: number } | null;
+  game8Tier?: number | null; tierUrl?: string; recipeCheck?: 'match' | 'different' | null;
   hero?: DeckCard; lines: DeckLine[]; mainMissing: number; eggs: number; missingEggs: number; coreMissing: number;
   replaceable: number; cost: { cp: number; unknown: number }; adaptedCost: { cp: number; unknown: number };
   sources: (ProductSource & { missingCards: number; missingCopies: number; remainingCopies: number })[];
 };
 export type DeckView = {
-  scanId: string | null; incomplete: boolean; publishedAt: string | null; fetchedAt: string;
+  scanId: string | null; incomplete: boolean; publicTierAt?: string; publishedAt: string | null; fetchedAt: string;
+  standings?: MetaStanding[]; checkedSources?: string[]; recipeFetchedAt?: string;
   decks: DeckPlan[]; sources: { meta: string; cards: string; crafting: string; official: string };
   codexAnalysis?: { key: string; recommendations: Advice[] };
 };
@@ -59,7 +64,7 @@ export type DeckView = {
 export type Scanner = {
   platform: string;
   decks(color: Color | ''): Promise<DeckView>;
-  refreshDecks(): Promise<void>;
+  usePublicTier?(payload: string): Promise<boolean>;
   openDeckSource(url: string): Promise<void>;
   codexStatus(): Promise<CodexStatus>;
   codexModels?(): Promise<CodexModel[]>;

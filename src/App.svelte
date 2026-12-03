@@ -64,6 +64,9 @@
   let cloudView = $state<BackupView>({ phase: 'loading' });
   let cloudApplying = $state(false);
   let cloudSignedIn = $state(false);
+  let refreshingTiers = $state(false);
+  let tierVersion = $state(0);
+  let tierMessage = $state('');
   let cloudDesktop = $state<boolean>();
   let devices: Device[] = $state([]);
   let serial = $state('');
@@ -278,6 +281,41 @@
     }
   }
 
+  let tierRequest = 0;
+  async function requestTiers(refresh: boolean) {
+    if (refresh && refreshingTiers) return;
+    const request = ++tierRequest;
+    if (refresh) { refreshingTiers = true; tierMessage = ''; }
+    try {
+      if (!api.usePublicTier) throw new Error('공용 티어덱을 사용하려면 PC 앱을 업데이트해 주세요.');
+      const url = import.meta.env.VITE_TIER_API_URL;
+      if (!url) throw new Error('이 배포에 공용 티어덱 서버가 설정되지 않았습니다.');
+      const response = await fetch(url, { method: refresh ? 'POST' : 'GET', credentials: 'omit', cache: 'no-store',
+        signal: AbortSignal.timeout(refresh ? 65000 : 10000) });
+      if (request !== tierRequest) return;
+      if (response.status === 204) {
+        tierMessage = '아직 공용 자료가 없습니다. 티어덱 갱신을 눌러 첫 자료를 받아 주세요.';
+        return;
+      }
+      if (!response.ok) throw new Error(response.status === 503
+        ? '자료를 수집하지 못했습니다. 잠시 후 다시 시도해 주세요.' : '공용 서버에 연결할 수 없습니다.');
+      const payload = await response.text();
+      if (request !== tierRequest) return;
+      if (await api.usePublicTier(payload)) tierVersion++;
+      if (request !== tierRequest || !refresh) return;
+      switch (response.headers.get('X-Tier-Cache')) {
+        case 'stale': tierMessage = '출처를 갱신하지 못해 마지막 공용 자료를 표시합니다.'; break;
+        case 'refreshed': tierMessage = '공용 티어덱을 갱신했습니다.'; break;
+        default: tierMessage = '최근 1시간 안에 갱신된 공용 자료를 표시합니다.';
+      }
+    } catch (error) {
+      if (request === tierRequest) tierMessage = message(error);
+    } finally {
+      if (refresh) refreshingTiers = false;
+    }
+  }
+
+  onMount(() => { void requestTiers(false); });
   onMount(trackScrollbarActivity);
   onMount(() => {
     if (!cloudConfig || !cloudConfigured) return;
@@ -899,7 +937,7 @@
           <div class:workspace-page-enter={animatePageChange}>
             {#if page === 'decks'}
               <DeckWorkspace scan={result} {coverage} {codex} {scrollViewport} dropRates={catalog.dropRates}
-                {catalogOnly} onScan={!mobileBrowser && sidebarCollapsed ? showScanControls : undefined}
+                catalogOnly={catalogOnly || !result} {tierVersion} {refreshingTiers} {tierMessage} onRefresh={() => requestTiers(true)} onScan={!mobileBrowser && sidebarCollapsed ? showScanControls : undefined}
                 bind:dockedResults={dockedDeckResults} onConnect={() => { if (!accountOpen) accountPanel(); }} onReview={openReview} />
             {:else}
               <section class="panel collection-gallery" aria-label="카드 갤러리">

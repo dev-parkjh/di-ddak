@@ -1,3 +1,5 @@
+import { masterUrlFor, parseTierSnapshot } from '../functions/tier-schema.mjs';
+import { metaSources } from '../functions/tier-consensus.mjs';
 import snapshot from '../data/decks.json';
 import { makePlans } from '../electron/deck-plan.mjs';
 import { CARDS, CRAFT, META, RELEASE, products } from '../shared/card-data.mjs';
@@ -13,9 +15,19 @@ const catalogInfo = {
   updatedAt: snapshot.official.updatedAt
 };
 const sources = { cards: CARDS, crafting: CRAFT, meta: META, official: RELEASE };
-const deckFeed = withMasterDecks(snapshot);
+let deckFeed = withMasterDecks(snapshot);
+let publicTierAt: string | undefined;
+
+async function usePublicTier(payload: string) {
+  const tier = parseTierSnapshot(payload);
+  if (publicTierAt && tier.fetchedAt <= publicTierAt) return false;
+  deckFeed = withMasterDecks({ ...snapshot, ...tier });
+  publicTierAt = tier.fetchedAt;
+  return true;
+}
+
 const allowedSources = new Set([
-  ...Object.values(sources), ...deckFeed.decks.flatMap(deck => [deck.url, deck.guide, deck.masterUrl]),
+  ...metaSources.map(s => s.url), ...Object.values(sources),
   ...Object.values(products).map(product => product.url), ...Object.values(snapshot.structures).map(deck => deck.url)
 ]);
 
@@ -34,12 +46,13 @@ export function createWebScanner(): Scanner {
       return {
         scanId: scan?.id ?? null,
         incomplete: Boolean(scan && (!scan.captureComplete || scan.items.some(item => !item.excluded && (item.reason || !item.analyzed)))),
-        publishedAt: snapshot.publishedAt, fetchedAt: snapshot.fetchedAt,
+        standings: deckFeed.standings, checkedSources: Object.keys(deckFeed.reports ?? {}), recipeFetchedAt: deckFeed.recipeFetchedAt,
+        publicTierAt, publishedAt: deckFeed.publishedAt, fetchedAt: deckFeed.fetchedAt,
         decks: makePlans(deckFeed, snapshot.official.cards, scan?.cards ?? [], color) as DeckPlan[], sources
       };
     },
     openDeckSource: async url => {
-      if (!allowedSources.has(url) && !isCardSource(url)) throw new Error('열 수 없는 자료입니다.');
+      if (!allowedSources.has(url) && !isCardSource(url) && !deckFeed.decks.some(d => d.url === url || d.guide === url || d.masterUrl === url || (d.masterCounts && masterUrlFor(d.id) === url))) throw new Error('열 수 없는 자료입니다.');
       window.open(url, '_blank', 'noopener,noreferrer');
     },
     export: async (format, fallbackToDevice) => {
@@ -69,7 +82,7 @@ export function createWebScanner(): Scanner {
     onCodexChange: () => () => {}, onProgress: () => () => {},
     devices: async () => [], launch: requiresLocal, scan: requiresLocal, cancel: requiresLocal,
     evidence: async () => null, retry: requiresLocal, confirmSavedList: requiresLocal,
-    importCatalog: requiresLocal, importImages: requiresLocal, refreshCatalog: requiresLocal, refreshDecks: requiresLocal,
+    importCatalog: requiresLocal, importImages: requiresLocal, refreshCatalog: requiresLocal, usePublicTier,
     openCaptures: requiresLocal, openStitched: requiresLocal
   };
 }
