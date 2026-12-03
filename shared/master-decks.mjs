@@ -68,7 +68,7 @@ function recipeKey(cards) {
 }
 
 /**
- * @param {{ reports?: Record<string, unknown>, recipeFetchedAt?: string, fetchedAt: string, publishedAt: string | null, cards: Record<string, { type: string }>, decks: {
+ * @param {{ reports?: Record<string, unknown>, savedReportDates?: Record<string, string>, recipeFetchedAt?: string, fetchedAt: string, publishedAt: string | null, cards: Record<string, { type: string }>, decks: {
  *   id: string, tier: number | null, url: string, guide: string | null, masterUrl?: string, game8Tier?: number | null, masterCounts?: Partial<Record<string, number>> | null, cards: { id: string, count: number }[]
  * }[] }} feed
  */

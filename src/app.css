@@ -745,11 +745,8 @@ td.card-id { font-weight: 650; color: var(--accent); white-space: nowrap; font-v
 .deck-workspace { container: deck-workspace / inline-size; }
 .deck-toolbar { margin-bottom: 14px; padding: var(--workspace-toolbar-top) var(--workspace-toolbar-inset); }
 .deck-toolbar > .notice { margin: 10px 0 0; }
-.tier-refresh { display: grid; gap: 4px; margin-block-end: 12px; }
-.tier-refresh > div, .tier-comparison { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
-.tier-refresh .button { min-height: 32px; }
-.tier-refresh small, .tier-comparison small, .substitute-method { color: var(--muted); font-size: 12px; }
-.tier-refresh small:empty { display: none; }
+.tier-comparison { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.tier-comparison small, .substitute-method { color: var(--muted); font-size: 12px; }
 .tier-comparison { margin-block-start: 6px; }
 .substitute-method { margin: 8px 14px; }
 .substitute-method summary { cursor: pointer; }

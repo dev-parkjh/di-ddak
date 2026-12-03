@@ -15,11 +15,40 @@ function lostEvidence(snapshot, previous) {
 
 // One instance per named Durable Object. All clients (and all edge locations) use the same name.
 export class SharedTierCache {
-  constructor(storage, crawl, now = Date.now) {
+  constructor(storage, crawl, now = Date.now, bundled = null) {
     this.storage = storage;
     this.crawl = crawl;
     this.now = now;
+    this.bundled = bundled;
     this.pending = null;
+  }
+
+  // These two publishers sometimes return access checks in place of their public tier tables.
+  restoreReports(snapshot, previous) {
+    const reports = { ...snapshot.reports };
+    const savedReportDates = { ...snapshot.savedReportDates };
+    for (const id of ['gamerch', 'stash']) {
+      if (reports[id]) continue;
+      for (const source of [previous, this.bundled]) {
+        if (!source?.reports?.[id]) continue;
+        const checkedAt = source.savedReportDates?.[id] ?? source.fetchedAt;
+        if (!savedReportDates[id] || checkedAt > savedReportDates[id]) {
+          reports[id] = source.reports[id];
+          savedReportDates[id] = checkedAt;
+        }
+      }
+    }
+    return { ...snapshot, reports, savedReportDates };
+  }
+
+  // Bring existing deployments up to date without a crawl or a change to the one-hour clock.
+  async upgrade() {
+    const last = await this.storage.get('last');
+    if (!last) return;
+    const snapshot = JSON.parse(last.payload);
+    if (snapshot.savedReportDates !== undefined) return;
+    const payload = JSON.stringify(this.restoreReports(snapshot, null));
+    await this.storage.put('last', { ...last, payload });
   }
 
   async read() {
@@ -47,9 +76,11 @@ export class SharedTierCache {
       const feed = await this.crawl(AbortSignal.timeout(55000));
       const updatedAt = this.now();
       const timestamp = new Date(updatedAt).toISOString();
-      const snapshot = parseTierSnapshot(JSON.stringify({ ...feed, fetchedAt: timestamp, recipeFetchedAt: timestamp }));
-      if (!snapshot.decks.length || !Object.keys(snapshot.reports ?? {}).length
-        || (last && lostEvidence(snapshot, JSON.parse(last.payload)))) {
+      const previous = last ? JSON.parse(last.payload) : null;
+      const live = parseTierSnapshot(JSON.stringify({ ...feed, fetchedAt: timestamp, recipeFetchedAt: timestamp }));
+      const snapshot = this.restoreReports(live, previous);
+      if (!snapshot.decks.length || !Object.keys(live.reports ?? {}).length
+        || (previous && lostEvidence(snapshot, previous))) {
         throw new Error('이전에 제공한 덱 구성이나 출처를 확인하지 못했습니다.');
       }
       const payload = JSON.stringify(snapshot);

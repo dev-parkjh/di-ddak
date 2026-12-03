@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { reports, fetchedAt } from '../data/decks.json';
 import { SharedTierCache } from './shared-cache.mjs';
 import { fetchTierSnapshot } from './tier-feed.mjs';
 
@@ -13,7 +14,8 @@ const headers = {
 export class TierCacheObject extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.cache = new SharedTierCache(ctx.storage, fetchTierSnapshot);
+    this.cache = new SharedTierCache(ctx.storage, fetchTierSnapshot, Date.now, { reports, fetchedAt });
+    ctx.blockConcurrencyWhile(() => this.cache.upgrade());
   }
 
   async fetch(request) {

@@ -56,7 +56,7 @@ export type DeckPlan = {
 };
 export type DeckView = {
   scanId: string | null; incomplete: boolean; publicTierAt?: string; publishedAt: string | null; fetchedAt: string;
-  standings?: MetaStanding[]; checkedSources?: string[]; recipeFetchedAt?: string;
+  standings?: MetaStanding[]; checkedSources?: string[]; savedReportDates?: Record<string, string>; recipeFetchedAt?: string;
   decks: DeckPlan[]; sources: { meta: string; cards: string; crafting: string; official: string };
   codexAnalysis?: { key: string; recommendations: Advice[] };
 };

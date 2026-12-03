@@ -18,7 +18,7 @@ async function html(url, signal, budget) {
     if (target.origin !== new URL(url).origin || target.href === url) throw new Error('덱 출처 주소를 확인할 수 없습니다.');
     url = target.href;
   }
-  if (!response.ok) {
+  if (!response.ok || response.headers.get('x-amzn-waf-action') === 'challenge') {
     await response.body?.cancel();
     throw new Error(`${new URL(url).hostname} 응답 오류 (HTTP ${response.status})`);
   }
@@ -119,7 +119,9 @@ async function collect(signal) {
     try {
       const page = await (source.id === 'lines' ? lines : source.id === 'game8' ? game8 : html(source.url, signal, budget));
       reports[source.id] = readObservations(source.id, page);
-    } catch { /* A missing source abstains. The workspace lists it as unavailable. */ }
+    } catch (error) {
+      console.warn(source.id, error instanceof Error ? error.message : '출처 조회 실패');
+    }
   }));
   const recipeData = await recipes;
   signal?.throwIfAborted();

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack, type Snippet } from 'svelte';
-  import { ArrowUpRight, CircleAlert, Layers2, PackageOpen, RefreshCw } from '@lucide/svelte';
+  import { ArrowUpRight, CircleAlert, Layers2, PackageOpen } from '@lucide/svelte';
   import CodexAnalysisDialog from './components/CodexAnalysisDialog.svelte';
   import CodexIcon from './components/CodexIcon.svelte';
   import { GAME8_TIERS, META } from '../functions/tier-schema.mjs';
@@ -353,7 +353,7 @@
 {#snippet rankBadges(deck: DeckPlan)}
   {#if deck.tier !== null || deck.masterUrl}
     <span class="deck-rank-badges">
-      {#if deck.tier !== null}<span class="deck-badge" data-tier={deck.tier}>{deck.combined ? '종합 ' : ''}Tier {deck.tier}</span>{/if}
+      {#if deck.tier !== null}<span class="deck-badge" data-tier={deck.tier}>Tier {deck.tier}</span>{/if}
       {#if deck.masterUrl}
         <span class="deck-badge deck-badge-master" title="마스터 도달 기록이 공개된 덱">Master</span>
       {/if}
@@ -525,16 +525,14 @@
 {/snippet}
 
 <div class="deck-workspace">
+  <TierStandings rows={view?.standings ?? []} checked={view?.checkedSources ?? []}
+    savedReportDates={view?.savedReportDates ?? {}} openSource={open}
+    fetchedAt={view?.fetchedAt} publicTierAt={view?.publicTierAt} {onRefresh}
+    {refreshingTiers} refreshDisabled={analyzing} {tierMessage} />
+  {#if view?.recipeFetchedAt && view.recipeFetchedAt !== view.fetchedAt}
+    <p class="notice warning">덱 구성표는 {new Date(view.recipeFetchedAt).toLocaleDateString('ko-KR')}에 확인한 자료입니다.</p>
+  {/if}
   <section class="panel deck-toolbar" aria-label="덱 추천 필터와 도구">
-    <div class="tier-refresh">
-      <div>
-        <button class="button outline" disabled={refreshingTiers || analyzing} onclick={onRefresh}>
-          <RefreshCw size={15} aria-hidden="true" /> {refreshingTiers ? '서버 확인 중…' : '티어덱 갱신'}
-        </button>
-        {#if view}<small>{view.publicTierAt ? '마지막 서버 갱신' : '기본 자료 기준'} <time datetime={view.fetchedAt}>{new Date(view.fetchedAt).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' })}</time></small>{/if}
-      </div>
-      <small role="status">{tierMessage}</small>
-    </div>
     <div class="deck-filter">
       <div class="color-options" role="group" aria-label="덱 색상">
         {#each colors as option (option.id)}
@@ -576,12 +574,6 @@
     {/if}
   </section>
 
-  {#if view?.standings?.length}
-    <TierStandings rows={view.standings} checked={view.checkedSources ?? []} openSource={open} />
-    {#if view.recipeFetchedAt && view.recipeFetchedAt !== view.fetchedAt}
-      <p class="notice warning">덱 구성표는 {new Date(view.recipeFetchedAt).toLocaleDateString('ko-KR')}에 확인한 자료입니다.</p>
-    {/if}
-  {/if}
   {#if !catalogOnly && !view?.scanId}
     <section class="panel deck-empty">
       <span class="empty-icon"><Layers2 size={23} aria-hidden="true" /></span>

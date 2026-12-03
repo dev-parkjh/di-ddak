@@ -71,5 +71,15 @@ export function parseTierSnapshot(payload) {
   }));
   const recipeFetchedAt = s.recipeFetchedAt ?? s.fetchedAt;
   if (!Number.isFinite(Date.parse(recipeFetchedAt)) || new Date(recipeFetchedAt).toISOString() !== recipeFetchedAt || recipeFetchedAt > s.fetchedAt) fail();
-  return { schema: 1, decks, reports, recipeFetchedAt, fetchedAt: s.fetchedAt, publishedAt: s.publishedAt };
+  /** @type {Record<string, string>} */
+  const savedReportDates = {};
+  if (s.savedReportDates !== undefined) {
+    if (!s.savedReportDates || Array.isArray(s.savedReportDates) || typeof s.savedReportDates !== 'object') fail();
+    for (const [id, date] of Object.entries(s.savedReportDates)) {
+      if (!reports || !Object.hasOwn(reports, id) || typeof date !== 'string' || !Number.isFinite(Date.parse(date))
+        || new Date(date).toISOString() !== date) fail();
+      savedReportDates[id] = date;
+    }
+  }
+  return { schema: 1, decks, reports, savedReportDates, recipeFetchedAt, fetchedAt: s.fetchedAt, publishedAt: s.publishedAt };
 }

@@ -1,9 +1,16 @@
 <script lang="ts">
-  import { ArrowUpRight, ChevronDown } from '@lucide/svelte';
+  import { ArrowUpRight, ChevronDown, RefreshCw } from '@lucide/svelte';
   import { metaSources, observationLabel } from '../functions/tier-consensus.mjs';
   import type { MetaStanding } from './model';
 
-  let { rows, checked, openSource }: { rows: MetaStanding[]; checked: string[]; openSource: (url: string) => void } = $props();
+  let { rows, checked, savedReportDates, openSource, fetchedAt, publicTierAt, onRefresh, refreshingTiers,
+    refreshDisabled, tierMessage }: {
+    rows: MetaStanding[]; checked: string[]; savedReportDates: Record<string, string>; openSource: (url: string) => void;
+    fetchedAt?: string; publicTierAt?: string; onRefresh: () => void; refreshingTiers: boolean;
+    refreshDisabled: boolean; tierMessage: string;
+  } = $props();
+  const date = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'short', timeStyle: 'short' });
+  const savedCount = $derived(Object.keys(savedReportDates).length);
   let expanded = $state(false);
   const sourceById = new Map(metaSources.map(s => [s.id, s]));
   const names: Record<string, string> = {
@@ -30,8 +37,18 @@
   const ranked = $derived(rows.filter(row => row.tier !== null).length);
 </script>
 
-<section class="panel standings" aria-label="전체 덱 종합 티어">
-  <div class="heading"><h2>전체 덱 종합 티어</h2><span>출처 {checked.length}/{metaSources.length}곳 · 티어 산정 {ranked}종</span></div>
+<section class="panel standings" aria-label="종합 티어">
+  <div class="heading">
+    <h2>종합 티어</h2>
+    <button type="button" class="button outline" disabled={refreshingTiers || refreshDisabled} onclick={onRefresh}>
+      <RefreshCw size={15} aria-hidden="true" /> {refreshingTiers ? '서버 확인 중…' : '티어덱 갱신'}
+    </button>
+  </div>
+  <div class="summary-info">
+    {#if rows.length}<span>출처 {checked.length}/{metaSources.length}곳{savedCount ? ` (이전 확인 ${savedCount}곳)` : ''} · 티어 산정 {ranked}종</span>{/if}
+    {#if fetchedAt}<span>{publicTierAt ? '마지막 서버 갱신' : '기본 자료 기준'} <time datetime={fetchedAt}>{date.format(new Date(fetchedAt))}</time></span>{/if}
+  </div>
+  <small class="refresh-status" role="status">{tierMessage}</small>
   {#each (expanded ? rows : rows.slice(0, 5)) as row, i (row.id)}
     <details class="standing">
       <summary>
@@ -46,32 +63,38 @@
         <div class="links">
           {#each row.observations as item (item.source)}
             {@const source = sourceById.get(item.source)}
-            {#if source}<button class="text-button" onclick={() => openSource(source.url)}>{source.name} · {observationLabel(source, item.value)} <ArrowUpRight size={12} /></button>{/if}
+            {#if source}<button class="text-button" onclick={() => openSource(source.url)}>{source.name} · {observationLabel(source, item.value)}{savedReportDates[source.id] ? ' · 이전 확인' : ''} <ArrowUpRight size={12} /></button>{/if}
           {/each}
         </div>
       </div>
     </details>
   {/each}
-  <div class="foot">
-    {#if rows.length > 5}<button class="text-button" aria-expanded={expanded} onclick={() => expanded = !expanded}>{expanded ? '상위 5종만 보기' : `전체 ${rows.length}종 보기`}</button>{/if}
-    <details class="method">
-      <summary>집계 기준과 출처</summary>
-      <p>S·A·B·C·D는 1~5로, Gamerch의 Tier 0은 1로 환산합니다. LDCC 대회는 덱별 최고 성적을 사용해 4강 이내를 1, 8강을 2로 반영합니다.</p>
-      <p>자료가 겹치는 Digimon Lines·Game8·GachaGo는 평균 한 표, 같은 LDCC 대회를 다룬 AlysionCards·DigimonAlysion.com도 평균 한 표입니다. 모의전과 Card Nexus 마스터 기록은 각각 반 표입니다.</p>
-      <p>Card Nexus는 덱 계열을 식별한 한국어 목록의 마스터 게시 건수를 셉니다. 4개 이상 계열이 확인되면 건수 상위 25%를 1, 다음 25%를 2, 나머지를 3으로 환산하며 같은 건수에는 같은 점수를 줍니다. 가이드나 대회를 포함해 두 자료군 이상일 때 가중 평균을 반올림합니다. 빠진 출처는 계산에서 제외합니다.</p>
-      <div class="links">{#each metaSources as source (source.id)}
-        <button class="text-button" onclick={() => openSource(source.url)}>{source.name}{checked.includes(source.id) ? '' : ' · 조회 실패'} <ArrowUpRight size={12} /></button>
-      {/each}</div>
-    </details>
-  </div>
+  {#if rows.length}
+    <div class="foot">
+      {#if rows.length > 5}<button class="text-button" aria-expanded={expanded} onclick={() => expanded = !expanded}>{expanded ? '상위 5종만 보기' : `전체 ${rows.length}종 보기`}</button>{/if}
+      <details class="method">
+        <summary>집계 기준과 출처</summary>
+        <p>S·A·B·C·D는 1~5로, Gamerch의 Tier 0은 1로 환산합니다. LDCC 대회는 덱별 최고 성적을 사용해 4강 이내를 1, 8강을 2로 반영합니다.</p>
+        <p>자료가 겹치는 Digimon Lines·Game8·GachaGo는 평균 한 표, 같은 LDCC 대회를 다룬 AlysionCards·DigimonAlysion.com도 평균 한 표입니다. 모의전과 Card Nexus 마스터 기록은 각각 반 표입니다.</p>
+        <p>Card Nexus는 덱 계열을 식별한 한국어 목록의 마스터 게시 건수를 셉니다. 4개 이상 계열이 확인되면 건수 상위 25%를 1, 다음 25%를 2, 나머지를 3으로 환산하며 같은 건수에는 같은 점수를 줍니다. 가이드나 대회를 포함해 두 자료군 이상일 때 가중 평균을 반올림합니다. 빠진 출처는 계산에서 제외합니다.</p>
+        <div class="links">{#each metaSources as source (source.id)}
+          <button class="text-button" onclick={() => openSource(source.url)}>{source.name}{savedReportDates[source.id] ? ` · ${date.format(new Date(savedReportDates[source.id]))} 확인` : checked.includes(source.id) ? '' : ' · 조회 실패'} <ArrowUpRight size={12} /></button>
+        {/each}</div>
+      </details>
+    </div>
+  {/if}
 </section>
 
 <style>
   .standings { margin-block-end: 14px; padding: 14px var(--workspace-toolbar-inset); }
   .heading, .foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px 12px; }
-  .heading { margin-block-end: 8px; }
+  .heading { align-items: center; }
+  .heading .button { min-height: 32px; }
+  .summary-info { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin-block: 4px 8px; }
+  .summary-info:empty, .refresh-status:empty { display: none; }
+  .refresh-status { display: block; margin-block: 4px 8px; }
   h2 { margin: 0; font-size: 15px; }
-  small, .heading > span, .method { color: var(--muted); font-size: 12px; }
+  small, .summary-info, .method { color: var(--muted); font-size: 12px; }
   .standing { border-block-start: 1px solid var(--section-divider); }
   summary { cursor: pointer; }
   .standing > summary { display: grid; grid-template-columns: 2ch 1fr auto auto 14px; gap: 10px; align-items: center; min-height: 36px; font-size: 13px; }

@@ -285,7 +285,7 @@ function getDecks(color) {
       scanId: current?.id ?? null,
       incomplete: Boolean(current && (!current.captureComplete
         || current.items.some((item) => !item.excluded && (item.reason || !item.analyzed)))),
-      standings: deckFeed.standings, checkedSources: Object.keys(deckFeed.reports ?? {}), recipeFetchedAt: deckFeed.recipeFetchedAt,
+      savedReportDates: deckFeed.savedReportDates, standings: deckFeed.standings, checkedSources: Object.keys(deckFeed.reports ?? {}), recipeFetchedAt: deckFeed.recipeFetchedAt,
       publicTierAt, publishedAt: deckFeed.publishedAt, fetchedAt: deckFeed.fetchedAt,
       decks, sources: { meta: META, cards: CARDS, crafting: CRAFT, official: RELEASE }
     },

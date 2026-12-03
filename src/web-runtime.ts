@@ -46,7 +46,7 @@ export function createWebScanner(): Scanner {
       return {
         scanId: scan?.id ?? null,
         incomplete: Boolean(scan && (!scan.captureComplete || scan.items.some(item => !item.excluded && (item.reason || !item.analyzed)))),
-        standings: deckFeed.standings, checkedSources: Object.keys(deckFeed.reports ?? {}), recipeFetchedAt: deckFeed.recipeFetchedAt,
+        savedReportDates: deckFeed.savedReportDates, standings: deckFeed.standings, checkedSources: Object.keys(deckFeed.reports ?? {}), recipeFetchedAt: deckFeed.recipeFetchedAt,
         publicTierAt, publishedAt: deckFeed.publishedAt, fetchedAt: deckFeed.fetchedAt,
         decks: makePlans(deckFeed, snapshot.official.cards, scan?.cards ?? [], color) as DeckPlan[], sources
       };

@@ -20,10 +20,10 @@ function fixture() {
     }
   };
   const state = { now: Date.UTC(2026, 0, 1), calls: 0, collect: () => feed };
-  state.open = () => new SharedTierCache(storage, async () => {
+  state.open = (bundled = null) => new SharedTierCache(storage, async () => {
     state.calls++;
     return state.collect();
-  }, () => state.now);
+  }, () => state.now, bundled);
   return state;
 }
 
@@ -101,4 +101,37 @@ test('refresh failure, malformed data, and loss of a previously checked source r
   const next = await cache.refresh();
   assert.equal(next.status, 'refreshed');
   assert.notEqual(next.payload, first.payload);
+});
+
+test('enriches a deployed eight-source cache and keeps the actual check dates until each site recovers', async () => {
+  const s = fixture();
+  const { gamerch, stash, ...other } = feed.reports;
+  const seed = { fetchedAt: new Date(s.now - hour).toISOString(), reports: { gamerch, stash } };
+  s.collect = () => ({ ...feed, reports: other });
+  const original = JSON.parse((await s.open().refresh()).payload);
+  delete original.savedReportDates;
+  const data = { last: { updatedAt: s.now, payload: JSON.stringify(original) } };
+  const cache = new SharedTierCache({
+    get: async key => Array.isArray(key) ? new Map(key.map(k => [k, data[k]])) : data[key],
+    put: async (key, value) => typeof key === 'string' ? data[key] = value : Object.assign(data, key)
+  }, () => { s.calls++; return s.collect(); }, () => s.now, seed);
+
+  await cache.upgrade();
+  const migrated = JSON.parse((await cache.read()).payload);
+  assert.deepEqual(migrated.reports, feed.reports);
+  assert.deepEqual(migrated.savedReportDates, { gamerch: seed.fetchedAt, stash: seed.fetchedAt });
+  assert.equal(migrated.fetchedAt, original.fetchedAt);
+  assert.equal((await cache.refresh()).status, 'hit');
+  assert.equal(s.calls, 1);
+
+  s.now += hour;
+  const changed = { ...gamerch, 'yellow-wargreymon': 2 };
+  s.collect = () => ({ ...feed, reports: { ...other, gamerch: changed } });
+  const recovered = JSON.parse((await cache.refresh()).payload);
+  assert.deepEqual(recovered.savedReportDates, { stash: seed.fetchedAt });
+  s.now += hour;
+  s.collect = () => ({ ...feed, reports: other });
+  const blocked = parseTierSnapshot((await cache.refresh()).payload);
+  assert.deepEqual(blocked.reports.gamerch, changed);
+  assert.deepEqual(blocked.savedReportDates, { gamerch: recovered.fetchedAt, stash: seed.fetchedAt });
 });
