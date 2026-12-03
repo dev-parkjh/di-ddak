@@ -29,7 +29,7 @@
   const previous = $derived(snapping ? undefined : printings.find(printing => printing.id === previousId));
   const entries = $derived.by(() => {
     const visible = printings.filter(p => p.id === displayed?.id || p.id === previous?.id || p.id === selectedId);
-    const neighbor = neighbors.find(p => p.id === requestedNeighbor);
+    const neighbor = requestedNeighbor ? neighbors.find(p => p.id === requestedNeighbor) : undefined;
     if (neighbor && !visible.some(p => p.id === neighbor.id)) visible.push(neighbor);
     return visible;
   });

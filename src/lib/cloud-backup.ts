@@ -1,7 +1,7 @@
 import { initializeApp, type FirebaseOptions } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithCredential, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { doc, getDoc, getFirestore, runTransaction, serverTimestamp, Timestamp } from 'firebase/firestore/lite';
-import { backupPayload, backupRevision, emptyRevision, restoreBackup, syncDirection } from '../../shared/cloud-cardpool.mjs';
+import { backupPayload, backupRevision, deviceCollectionSummary, emptyRevision, restoreBackup, syncDirection } from '../../shared/cloud-cardpool.mjs';
 import { parseWebScan, readAccountCollection, readDeviceCollection, updateAccountCollection, useWebCollection } from '../web-collection';
 import type { CollectionState, Scan, Scanner } from '../model';
 
@@ -13,7 +13,7 @@ export type BackupView = {
   phase: 'loading' | 'signed-out' | 'signing-in' | 'syncing' | 'ready' | 'conflict' | 'error';
   email?: string;
   updatedAt?: Date | null;
-  canCopyDevice?: boolean;
+  deviceCollection?: ReturnType<typeof deviceCollectionSummary>;
   message?: string;
 };
 
@@ -28,8 +28,8 @@ function describeError(error: unknown) {
     case 'deadline-exceeded': return '인터넷에 연결되면 다시 동기화합니다.';
     case 'auth/unauthorized-domain': return '현재 사이트 주소가 Google 로그인 설정에 등록되어 있지 않습니다.';
     case 'auth/operation-not-allowed': return 'Google 로그인이 아직 활성화되지 않았습니다.';
-    case 'permission-denied': return '클라우드 카드풀에 접근할 수 없습니다. 백업 서비스 설정을 확인해 주세요.';
-    default: return error instanceof Error && !code ? error.message : '카드풀 백업에 연결하지 못했습니다. 다시 시도해 주세요.';
+    case 'permission-denied': return '클라우드 카드풀에 접근할 수 없습니다. 동기화 설정을 확인해 주세요.';
+    default: return error instanceof Error && !code ? error.message : '카드풀을 동기화하지 못했습니다. 다시 시도해 주세요.';
   }
 }
 
@@ -73,14 +73,14 @@ export function createCloudBackup(config: FirebaseOptions, desktop: Scanner | un
     if (!value) return noBackup;
     if (value.schema !== 1 || typeof value.payload !== 'string' || !(value.updatedAt instanceof Timestamp)
         || value.revision !== await backupRevision(value.payload)) {
-      throw new Error('클라우드 백업 형식을 확인할 수 없습니다. 디딱을 새로고침해 주세요.');
+      throw new Error('클라우드 카드풀 형식을 확인할 수 없습니다. 디딱을 새로고침해 주세요.');
     }
     return { revision: value.revision, payload: value.payload, updatedAt: value.updatedAt };
   }
 
   async function writeBackup(uid: string, expected: Backup, revision: string, payload: string) {
     if (new TextEncoder().encode(payload).length > 900_000) {
-      throw new Error('카드풀이 클라우드 백업 용량을 초과했습니다. 현재 카드풀을 JSON 파일로 내보낼 수 있습니다.');
+      throw new Error('카드풀이 클라우드 동기화 용량을 초과했습니다. 현재 카드풀을 JSON 파일로 내보낼 수 있습니다.');
     }
     const ref = reference(uid);
     await runTransaction(database, async transaction => {
@@ -146,8 +146,8 @@ export function createCloudBackup(config: FirebaseOptions, desktop: Scanner | un
       const device = !local.scan && !remote.updatedAt ? await readDevice() : undefined;
       if (!stillSignedIn(uid) || callbacks.blocked()) return;
       updatedAt = remote.updatedAt?.toDate() ?? null;
-      const canCopyDevice = Boolean(device?.scan);
-      if (action === 'device' && device?.scan) {
+      const deviceCollection = deviceCollectionSummary(device?.scan);
+      if (action === 'device' && deviceCollection && device?.scan) {
         const next = await applyCollection(uid, key, local, device.scan);
         if (!next) throw new BackupChanged();
         local = next;
@@ -181,7 +181,7 @@ export function createCloudBackup(config: FirebaseOptions, desktop: Scanner | un
         }
       }
       conflict = undefined;
-      if (stillSignedIn(uid)) show({ phase: 'ready', canCopyDevice: canCopyDevice && !local.scan });
+      if (stillSignedIn(uid)) show({ phase: 'ready', deviceCollection: local.scan ? undefined : deviceCollection });
     } catch (error) {
       if (error instanceof BackupChanged) pending = true;
       else if ((auth.currentUser?.uid ?? null) === uid) show({ phase: 'error', message: describeError(error) });

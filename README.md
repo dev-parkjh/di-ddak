@@ -54,9 +54,13 @@ UnityPy가 설치된 환경에서 `python scripts/extract-game-art.py --illustra
 
 GitHub Free의 공개 저장소에서 사용할 수 있습니다. 비공개 저장소는 계정의 Pages 제공 범위와 별개로, 방문자가 받을 설치 파일을 공개 다운로드할 수 있어야 합니다. [GitHub Pages 지원 범위](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages) · [Pages 배포 작업](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
 
-### Google 카드풀 백업 설정
+### 카드풀 동기화
 
-상단 **백업 → Google로 로그인**에서 카드풀을 계정에 연결합니다. 처음 연결할 때 이 기기에 기존 카드풀이 있으면 **이 기기 카드풀 백업**을 누르세요. 다른 PC나 휴대폰에서 같은 Google 계정으로 로그인하면 카드풀을 불러옵니다. 카드 수량과 스캔·검토 결과가 자동으로 동기화되며, 서로 다른 기기에서 각각 변경한 경우 유지할 카드풀을 선택할 수 있습니다. 원본 캡처와 개인 카드 이미지는 촬영하거나 가져온 기기에 저장됩니다.
+상단 **동기화 → Google로 로그인**에서 카드풀을 계정에 연결합니다. 처음 연결할 때 이 기기에 기존 카드풀이 있으면 **이 기기 동기화**를 누르세요. 다른 PC나 휴대폰에서 같은 Google 계정으로 로그인하면 카드풀을 불러옵니다. 카드 수량과 스캔·검토 결과가 자동으로 동기화되며, 서로 다른 기기에서 각각 변경한 경우 유지할 카드풀을 선택할 수 있습니다. 원본 캡처와 개인 카드 이미지는 촬영하거나 가져온 기기에 저장됩니다.
+
+**동기화 → JSON 내보내기 / JSON 불러오기**로 로그인 없이 웹과 Electron 사이에서 카드풀을 옮길 수 있습니다. 기존 카드풀이 있으면 파일로 교체하기 전에 확인합니다. 로그인 상태에서 불러온 카드풀은 계정에 동기화됩니다.
+
+#### Firebase 설정
 
 1. Firebase 프로젝트를 만들고 웹 앱을 등록합니다. Authentication의 Google 제공업체를 켜고 승인된 도메인에 `dev-parkjh.github.io` 또는 실제 배포 도메인을 추가합니다. 로컬에서도 로그인하려면 접속에 사용하는 `localhost` 또는 `127.0.0.1`도 등록합니다. [Firebase 웹 앱 설정](https://firebase.google.com/docs/web/setup) · [Google 로그인 설정](https://firebase.google.com/docs/auth/web/google-signin)
 2. 같은 프로젝트에 기본 Cloud Firestore 데이터베이스를 만들고 저장소의 접근 규칙을 배포합니다. 로그인한 Google 계정의 UID에 해당하는 문서만 읽고 쓸 수 있습니다. [Firestore 접근 규칙 배포](https://firebase.google.com/docs/rules/manage-deploy)
@@ -72,8 +76,6 @@ GitHub Free의 공개 저장소에서 사용할 수 있습니다. 비공개 저�
    ```
 
 Electron은 웹과 같은 Firebase 설정을 사용합니다. 업데이트된 설치 앱에서 **Google로 로그인**을 누르면 기본 브라우저에서 계정을 선택할 수 있습니다.
-
-기존 설치 파일에서 옮기려면 **백업 → 카드풀 JSON 내보내기**로 저장한 뒤 웹에서 Google로 로그인하고 **백업 → 카드풀 JSON 가져오기**를 선택하세요.
 
 ### 로컬 미리보기와 선택 배포 방식
 

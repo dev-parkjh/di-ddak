@@ -86,7 +86,19 @@ function stripLayout(rule: GameFaceRule, language: CardLanguage): Layout {
   return layout;
 }
 
+// Recipe rules are immutable. Reuse their layout when a virtualized card mounts again.
+const layouts = new WeakMap<GameFaceRule, Partial<Record<CardLanguage, Layout>>>();
+
 export function layoutEffect(rule: GameFaceRule, language: CardLanguage = 'ko'): Layout {
+  let byLanguage = layouts.get(rule);
+  if (!byLanguage) {
+    byLanguage = {};
+    layouts.set(rule, byLanguage);
+  }
+  return byLanguage[language] ??= fitEffect(rule, language);
+}
+
+function fitEffect(rule: GameFaceRule, language: CardLanguage): Layout {
   if (rule.kind === 'rule') return stripLayout(rule, language);
   const tokens = tokensFor(rule.runs, language);
   const lineAdvance = language === 'en' ? 1.43 : 1.47;

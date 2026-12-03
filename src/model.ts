@@ -105,7 +105,8 @@ export type Scanner = {
   setCardQuantity(scanId: string | null, cardId: string, quantity: number): Promise<Scan>;
   openCaptures(): Promise<void>;
   openStitched(): Promise<void>;
-  export(format: 'csv' | 'json'): Promise<boolean>;
+  export(format: 'csv' | 'json', fallbackToDevice?: boolean): Promise<boolean>;
+  importCollection?(text: string, previous: Scan | null): Promise<Scan>;
   onProgress(callback: (progress: Progress) => void): () => void;
 };
 

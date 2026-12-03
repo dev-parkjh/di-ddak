@@ -111,7 +111,7 @@
     setMorphOrigin(trigger);
     dialog.toggleAttribute('data-morphed-open', document.documentElement.dataset.cardDetailTransition === 'opening');
     dialog.showModal();
-    // Keep shader compilation and texture uploads out of the opening animation.
+    // Start shader setup and saved-capture recognition after the opening snapshot finishes.
     const enableEffects = () => { if (dialog?.open && !closing) effectsReady = true; };
     void opening?.then(enableEffects, enableEffects);
     return () => {
@@ -140,7 +140,7 @@
     const hasEvidence = showPrintings && ownedItems.some(item =>
       item.printingId === undefined && item.list && item.x !== undefined && item.y !== undefined);
     identifying = Boolean(scanId && resolve && hasEvidence);
-    if (!hasEvidence || !scanId || !resolve) return;
+    if (!hasEvidence || !scanId || !resolve || !effectsReady) return;
     let current = true;
     void resolve(scanId, cardId)
       .then(result => { if (current) identified = result; })

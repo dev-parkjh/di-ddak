@@ -30,7 +30,7 @@
   ] as const;
   const kinds = { booster: '팩', starter: '스타터', entry: '엔트리' };
   const format = new Intl.NumberFormat('ko-KR');
-  let view = $state<DeckView | null>(null);
+  let view = $state.raw<DeckView | null>(null);
   let color = $state<Color | ''>('');
   let sort = $state<(typeof sortOptions)[number]['value']>('recommended');
   let selectedId = $state('');
@@ -43,7 +43,7 @@
   let analysisKey = $state('');
   let preferredChoice = $state<CodexChoice>();
   let codexOnly = $state(false);
-  let artwork = $state<Record<string, Art>>({});
+  let artwork = $state.raw<Record<string, Art>>({});
   let activeCard = $state.raw<{ card: DeckCard; trigger: HTMLButtonElement }>();
   let resultsAnchor = $state<HTMLDivElement>();
   let deckLayout = $state<HTMLDivElement>();
@@ -105,16 +105,16 @@
         return;
       }
 
-      const bounds = deckViewportBounds(viewport);
-      const offset = panel.getBoundingClientRect().top - bounds.top;
-      if (viewport.scrollTop <= 1) {
+      const start = viewport.scrollTop;
+      if (start <= 1) {
         displayed = next;
         return;
       }
 
       // Measure at the live panel width while the previous result still holds the scroll range.
+      const bounds = deckViewportBounds(viewport);
+      const offset = panel.getBoundingClientRect().top - bounds.top;
       measuring = next;
-      const start = viewport.scrollTop;
       const panelTop = Math.max(0, start + offset);
       void tick().then(() => {
         if (cancelled) return;
@@ -335,14 +335,14 @@
   });
 </script>
 
-{#snippet cardPreview(card: DeckCard | undefined)}
+{#snippet cardPreview(card: DeckCard | undefined, measuring = false)}
   {#if card}
     <button type="button" class="card-detail-trigger deck-card-preview" aria-haspopup="dialog"
       aria-label={`${card.name} ${card.id} 상세 보기`} onclick={(event) => showCard(card, event.currentTarget)}>
-      <CardArt {card} local={artwork[card.id]} />
+      <CardArt {card} local={artwork[card.id]} {measuring} />
     </button>
   {:else}
-    <CardArt {card} />
+    <CardArt {card} {measuring} />
   {/if}
 {/snippet}
 
@@ -360,7 +360,7 @@
 {#snippet detailContents({ selected, tab: detailTab, lines, note }: Detail, preview = false)}
   <div class="deck-detail-header" bind:offsetHeight={null, height => { if (!preview && height != null) detailHeaderHeight = height; }}>
     <div class="deck-overview">
-      {@render cardPreview(selected.hero)}
+      {@render cardPreview(selected.hero, preview)}
       <div class="deck-overview-text">
         <h2>{selected.name}</h2>
         <div class="deck-meta">
@@ -409,7 +409,7 @@
     <div class="deck-sources">
       {#each selected.sources as source (source.id)}
         <div class="acquisition">
-          <ProductArt {source} />
+          <ProductArt {source} measuring={preview} />
           <div>
             <strong>{source.id === 'SEC' ? source.name : `${source.id} · ${source.name}`}</strong>
             <p>{kinds[source.kind]} · {source.kind === 'booster'
@@ -431,7 +431,7 @@
             <button type="button" class="card-detail-trigger deck-line-preview" aria-haspopup="dialog"
               aria-label={`${line.card.name} ${line.card.id} 상세 보기`}
               onclick={(event) => showCard(line.card, event.currentTarget)}>
-              <CardArt card={line.card} local={artwork[line.card.id]} />
+              <CardArt card={line.card} local={artwork[line.card.id]} measuring={preview} />
               <span>
                 <span class="deck-line-name"><strong>{line.card.name}</strong>{#if line.core}<span>핵심</span>{/if}</span>
                 <small>{line.card.id}{line.egg ? ' · 디지타마' : line.card.level ? ` · Lv.${line.card.level}` : ''}{line.card.rarity ? ` · ${line.card.rarity}` : ''}</small>
@@ -455,7 +455,7 @@
                       <button type="button" class="card-detail-trigger substitute" aria-haspopup="dialog"
                         aria-label={`${alternative.card.name} ${alternative.card.id} 상세 보기`}
                         onclick={(event) => showCard(alternative.card, event.currentTarget)}>
-                        <CardArt card={alternative.card} local={artwork[alternative.card.id]} />
+                        <CardArt card={alternative.card} local={artwork[alternative.card.id]} measuring={preview} />
                         <span>
                           <strong>{alternative.card.name} {alternative.count}장</strong>
                           <small>{alternative.card.id} · {alternative.basis.join(' · ')}</small>

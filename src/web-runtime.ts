@@ -4,7 +4,7 @@ import { CARDS, CRAFT, META, RELEASE, products } from '../shared/card-data.mjs';
 import { csv } from '../shared/collection.mjs';
 import { isCardSource } from '../shared/card-sources.mjs';
 import { withMasterDecks } from '../shared/master-decks.mjs';
-import { readWebScan, resetWebScan, reviewWebItem, setWebCardQuantity } from './web-collection';
+import { importWebScan, isAccountCollection, readDeviceCollection, readWebScan, resetWebScan, reviewWebItem, setWebCardQuantity } from './web-collection';
 import type { DeckPlan, Scanner } from './model';
 
 const catalogInfo = {
@@ -28,6 +28,7 @@ export function createWebScanner(): Scanner {
     platform: 'web',
     initial: async () => ({ catalog: catalogInfo, result: await readWebScan() }),
     resetScan: resetWebScan,
+    importCollection: importWebScan,
     decks: async color => {
       const scan = await readWebScan();
       return {
@@ -41,9 +42,13 @@ export function createWebScanner(): Scanner {
       if (!allowedSources.has(url) && !isCardSource(url)) throw new Error('열 수 없는 자료입니다.');
       window.open(url, '_blank', 'noopener,noreferrer');
     },
-    export: async format => {
-      const scan = await readWebScan();
-      if (!scan) return false;
+    export: async (format, fallbackToDevice) => {
+      const allowDeviceFallback = fallbackToDevice && isAccountCollection();
+      const scan = await readWebScan() ?? (allowDeviceFallback ? (await readDeviceCollection()).scan : null);
+      if (!scan) {
+        if (fallbackToDevice) throw new Error('내보낼 카드풀이 없습니다.');
+        return false;
+      }
       const isCsv = format === 'csv';
       const file = new Blob([isCsv ? csv(scan.cards) : JSON.stringify(scan, null, 2)], {
         type: isCsv ? 'text/csv;charset=utf-8' : 'application/json'

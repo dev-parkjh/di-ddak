@@ -2,7 +2,7 @@ import snapshot from '../data/decks.json';
 import { CARD_ID } from '../shared/card-data.mjs';
 import { collection, manualCardId } from '../shared/collection.mjs';
 import { reviewedPrinting } from '../shared/card-printings.mjs';
-import { parseScanSnapshot } from '../shared/scan-snapshot.mjs';
+import { parseScanSnapshot, readScanJson, sameScanContents } from '../shared/scan-snapshot.mjs';
 import type { Card, CollectionState, Scan, Scanner } from './model';
 
 function nonnegative(value: unknown): value is number {
@@ -97,11 +97,6 @@ export async function resetWebScan(id: string | null) {
   });
 }
 
-export async function saveWebScan(scan: Scan): Promise<Scan> {
-  await storedCollection(previous => ({ ...previous, scan }));
-  return scan;
-}
-
 export async function restoreLocalWebScan(scan: Scan): Promise<Scan | null> {
   const saved = await storedCollection(previous => scan.createdAt > previous.resetAt && scan.id !== previous.scan?.id
     ? { ...previous, scan } : previous);
@@ -110,10 +105,7 @@ export async function restoreLocalWebScan(scan: Scan): Promise<Scan | null> {
 
 export async function commitDeviceScan(scan: Scan, previous: Scan | null): Promise<Scan> {
   await storedCollection(saved => {
-    const current = saved.scan;
-    if (scan.createdAt <= saved.resetAt || current?.id !== previous?.id
-        || JSON.stringify(current?.items) !== JSON.stringify(previous?.items)
-        || JSON.stringify(current?.manualQuantities) !== JSON.stringify(previous?.manualQuantities)) {
+    if (scan.createdAt <= saved.resetAt || !sameScanContents(saved.scan, previous)) {
       throw new Error('다른 탭에서 카드풀이 변경되었습니다. 저장된 USB 촬영을 다시 분석해 주세요.');
     }
     return { ...saved, scan };
@@ -121,15 +113,15 @@ export async function commitDeviceScan(scan: Scan, previous: Scan | null): Promi
   return scan;
 }
 
-export async function importWebScan(file: File): Promise<Scan> {
-  const text = await file.text();
-  let value: unknown;
-  try {
-    value = JSON.parse(text.replace(/^\uFEFF/, ''));
-  } catch {
-    throw new Error('JSON 형식을 읽을 수 없습니다. 디딱에서 내보낸 JSON 파일을 확인해 주세요.');
-  }
-  return saveWebScan(parseWebScan(value));
+export async function importWebScan(text: string, previous: Scan | null): Promise<Scan> {
+  const scan = parseWebScan(readScanJson(text));
+  await storedCollection(current => {
+    if (!sameScanContents(current.scan, previous)) {
+      throw new Error('다른 탭에서 카드풀이 변경되었습니다. 새로고침한 뒤 다시 시도해 주세요.');
+    }
+    return { ...current, scan };
+  });
+  return scan;
 }
 
 export const reviewWebItem: Scanner['review'] = async (index, patch, scanId) => {

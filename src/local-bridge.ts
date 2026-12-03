@@ -1,4 +1,4 @@
-import { isAccountCollection, readWebScan, restoreLocalWebScan } from './web-collection';
+import { importWebScan, isAccountCollection, readWebScan, restoreLocalWebScan } from './web-collection';
 import type { Art, Device, Evidence, Progress, Scan, Scanner } from './model';
 
 type ScanState = { id: string; status: 'running' | 'done' | 'failed'; progress: Progress; error?: string };
@@ -66,6 +66,11 @@ export function localScanner(base: Scanner): Scanner {
       const local = await request<Scan | null>('latest');
       if (local && local.id !== initial.result?.id) initial.result = await useScan(local) ?? await readWebScan();
       return initial;
+    },
+    async importCollection(text, previous) {
+      const scan = await importWebScan(text, previous);
+      if (!isAccountCollection()) localStorage.removeItem(rememberSource);
+      return scan;
     },
     devices: () => request<Device[]>('devices'),
     savedCardArt: ids => request<Record<string, Art>>('saved-card-art', { ids }),

@@ -4,7 +4,7 @@
     ChevronDown, Layers2, LoaderCircle, RotateCcw, Search, SlidersHorizontal, X
   } from '@lucide/svelte';
   import { canonicalCardId } from '../shared/card-data.mjs';
-  import { CARD_FINISHES, cardFinish, cardPrintings } from '../shared/card-printings.mjs';
+  import { CARD_FINISHES, cardFinish } from '../shared/card-printings.mjs';
   import type { Art, CardEffectSection, Color, Item, PackDropRates, Scan } from './model';
   import CollectionArt from './CollectionArt.svelte';
   import CollectionCardDetail from './CollectionCardDetail.svelte';
@@ -14,21 +14,22 @@
   import { openCardDetail } from './lib/card-detail-transition';
   import { cardArtCandidates } from './lib/card-details';
   import { CARD_EFFECT_GROUPS, CARD_EFFECT_OPTIONS } from './lib/collection-effects';
-  import { collectionGalleryLayout, collectionGalleryRows, collectionGalleryTiles, type GalleryCard } from './lib/collection-gallery';
-  import { collectionPrintingCounts, collectionPrintingQuantity, isOwnedPrintingItem } from './lib/collection-printings';
+  import { collectionGalleryLayout, collectionGalleryRows, type GalleryCard } from './lib/collection-gallery';
+  import { collectionGamePrintings, collectionPrintingCounts, collectionPrintingQuantity, isOwnedPrintingItem } from './lib/collection-printings';
   import type { CollectionView } from './lib/collection-url';
+  import { gameCardTexts } from './lib/game-card-localization';
   import { printingFace } from './lib/game-faces';
   import {
-    COLOR_LABELS, TYPE_LABELS, buildCollectionSearch, collectionFacets, collectionQuantityLabel, emptyCollectionFilters,
+    COLOR_LABELS, TYPE_LABELS, buildCollectionSearch, collectionFacets, collectionQuantityLabel, collectionSearchFilters, emptyCollectionFilters,
     filterCollection, productLabel, type CollectionCard, type CollectionFacetField, type CollectionSort, type ScanCoverage, type Scope
   } from './lib/collection-catalog';
 
   let { collection, scan, coverage = 'complete', dropRates, onReview, layoutWidth, view = $bindable(), ready, scope, scopeCounts, scopeDocked,
-    scrollViewport, onScopeChange, onDockChange, catalogOnly = false, emptyHint = '카드풀을 불러오면 보유 카드가 표시됩니다.' }: {
+    scrollViewport, onScopeChange, onDockChange, catalogOnly = false, hasPending = false }: {
     collection: CollectionCard[]; scan?: Scan | null; coverage?: ScanCoverage; dropRates?: PackDropRates; onReview?: (id: string) => void;
     layoutWidth: number; view: CollectionView; ready: boolean; scope: Scope; scopeCounts: Record<Scope, number>;
     scopeDocked: boolean; scrollViewport?: HTMLDivElement;
-    onScopeChange: (scope: Scope) => void; onDockChange: (docked: boolean) => void; catalogOnly?: boolean; emptyHint?: string;
+    onScopeChange: (scope: Scope) => void; onDockChange: (docked: boolean) => void; catalogOnly?: boolean; hasPending?: boolean;
   } = $props();
 
   const number = new Intl.NumberFormat('ko-KR');
@@ -53,9 +54,12 @@
   const visibleSortOptions = $derived(catalogOnly ? sortOptions.filter(({ value }) => !value.startsWith('quantity-')) : sortOptions);
 
   const filters = $derived(view.filters);
+  const searchFilters = $derived(collectionSearchFilters(filters));
+  const finishes = $derived(searchFilters.finishes);
   const showPrintings = $derived(view.showPrintings);
-  const showFinishLabels = $derived(showPrintings || filters.finish.length > 0);
+  const showFinishLabels = $derived(showPrintings || Boolean(finishes));
   let advancedOpen = $state(false);
+  let searchActivated = $state(false);
   let effectsExpanded = $state(false);
   let packsExpanded = $state(false);
   let opened = $state.raw<{ key: string; trigger: HTMLButtonElement }>();
@@ -65,7 +69,7 @@
   let loadingOffset = $state(32);
   let printingFrame = 0;
   let printingTimer: ReturnType<typeof setTimeout>;
-  let localImages = $state.raw<Record<string, Art>>({});
+  const localImages = $state<Record<string, Art>>({});
   let localEffects = $state.raw<Record<string, CardEffectSection[]>>({});
   let explorer = $state<HTMLDivElement>();
   let stickyStart = $state<HTMLDivElement>();
@@ -90,7 +94,8 @@
   ]);
   const search = $derived(buildCollectionSearch(collection, localEffects));
   const hasSearchQuery = $derived(Boolean(filters.query.trim()));
-  const results = $derived(filterCollection(scoped, filters, view.sort, hasSearchQuery || filters.effect.length ? search : undefined));
+  const results = $derived(filterCollection(scoped, filters, view.sort,
+    searchFilters.query || filters.effect.length ? search : undefined, searchFilters));
   const filterTags = $derived(facetGroups.flatMap(({ field, options, extraOptions = [] }) => {
     const choices = [...options, ...extraOptions];
     return filters[field].map(value => ({ field, value, label: choices.find(option => option.value === value)?.label ?? value }));
@@ -111,32 +116,45 @@
     }
     return groups;
   });
-  const tileGroups = $derived.by(() => results.map((card): GalleryCard[] => {
-    const combined = { key: card.id, card, quantity: card.quantity };
-    const printings = showFinishLabels ? cardPrintings(card.id, { gameLabels: true }) : [];
-    if (!filters.finish.length && printings.length < 2) return [combined];
-    const matching = filters.finish.length ? printings.filter(printing => filters.finish.includes(cardFinish(printing))) : printings;
-    const visible = showPrintings ? matching : matching.slice(0, 1);
-    const counts = collectionPrintingCounts(printings, ownedByCard.get(card.id) ?? [], card.quantity);
-    return visible.map((printing, index) => ({
-      key: index === 0 ? card.id : `${card.id}:${printing.id}`,
-      card, printing,
-      quantity: collectionPrintingQuantity(counts, printing.id),
-      unassigned: index === 0 ? counts.unassigned : undefined
-    }));
-  }));
-  const galleryOrder = $derived(collectionGalleryTiles(tileGroups));
+  const galleryOrder = $derived.by(() => {
+    const tiles: (GalleryCard & { index: number })[] = [];
+    for (const card of results) {
+      const printings = showFinishLabels ? collectionGamePrintings(card.id) : [];
+      if (!finishes && printings.length < 2) {
+        tiles.push({ index: tiles.length, key: card.id, card, quantity: card.quantity });
+        continue;
+      }
+      const matching = finishes ? printings.filter(printing => finishes.includes(cardFinish(printing))) : printings;
+      const visible = showPrintings ? matching : matching.slice(0, 1);
+      const counts = collectionPrintingCounts(printings, ownedByCard.get(card.id) ?? [], card.quantity);
+      for (const [index, printing] of visible.entries()) {
+        tiles.push({
+          index: tiles.length, key: index === 0 ? card.id : `${card.id}:${printing.id}`,
+          card, printing, quantity: collectionPrintingQuantity(counts, printing.id),
+          unassigned: index === 0 ? counts.unassigned : undefined
+        });
+      }
+    }
+    return tiles;
+  });
+  const galleryByKey = $derived(new Map(galleryOrder.map(tile => [tile.key, tile])));
   const galleryColumns = $derived(grid.columns);
   const galleryRowCount = $derived(Math.ceil(galleryOrder.length / galleryColumns));
   const selectedTile = $derived(selected ? matchingGalleryTile(selected.id, view.printingId) : undefined);
   const selectedIndex = $derived(selectedTile?.index ?? -1);
   const previousCard = $derived(galleryOrder[selectedIndex - 1]);
   const nextCard = $derived(selectedIndex < 0 ? undefined : galleryOrder[selectedIndex + 1]);
+  const pinnedKeys = $derived(new Set([focusedKey, selectedTile?.key, opened?.key, morphTargetKey]
+    .filter((key): key is string => Boolean(key))));
   const galleryCards = $derived.by(() => {
     const { start, end } = visibleRange ?? { start: 0, end: galleryColumns * 2 };
-    if (!focusedKey && !selectedTile && !opened && !morphTargetKey) return galleryOrder.slice(start, end);
-    const pinned = new Set([focusedKey, selectedTile?.key, opened?.key, morphTargetKey]);
-    return galleryOrder.filter(tile => (tile.index >= start && tile.index < end) || pinned.has(tile.key));
+    const visible = galleryOrder.slice(start, end);
+    const outside = [];
+    for (const key of pinnedKeys) {
+      const tile = galleryByKey.get(key);
+      if (tile && (tile.index < start || tile.index >= end)) outside.push(tile);
+    }
+    return outside.length ? [...visible, ...outside].sort((a, b) => a.index - b.index) : visible;
   });
 
   $effect.pre(() => {
@@ -211,9 +229,17 @@
     if (visibleRange?.start !== start || visibleRange.end !== end) visibleRange = { start, end };
   }
 
+  // Imported effects are only used in search and by details without bundled text.
+  const needsLocalEffects = $derived(searchActivated || hasSearchQuery || advancedOpen || filters.effect.length > 0 ||
+    Boolean(selected && !gameCardTexts(selected.id, view.printingId || collectionGamePrintings(selected.id)[0]?.id).ko));
+  let effectsRequest: ReturnType<typeof localCardEffects>;
   $effect(() => {
+    if (!needsLocalEffects) return;
     let current = true;
-    void localCardEffects().then(effects => { if (current) localEffects = effects; });
+    effectsRequest ??= localCardEffects();
+    void effectsRequest.then(effects => {
+      if (current && Object.keys(effects).length) localEffects = effects;
+    });
     return () => { current = false; };
   });
 
@@ -223,30 +249,31 @@
     return [...ids].join(',');
   });
   let artQueue = Promise.resolve();
-  const imageCache = new Map<string, Art | undefined>();
+  const cachedArtIds = new Set<string>();
   $effect(() => {
     let current = true;
     const ids = visibleIds ? visibleIds.split(',') : [];
     // Finish work already in flight and skip windows the user has since scrolled past.
     artQueue = artQueue.then(async () => {
       if (!current) return;
-      const needed = ids.filter(id => !imageCache.has(id));
+      const needed = ids.filter(id => !cachedArtIds.has(id));
       if (needed.length) {
         const images = await localCardArt(needed).catch((): Record<string, Art> => ({}));
-        for (const id of needed) imageCache.set(id, images[id]);
+        for (const id of needed) {
+          if (images[id]) localImages[id] = images[id];
+        }
       }
       // Keep nearby results available when the scroll direction changes.
       for (const id of ids) {
-        const art = imageCache.get(id);
-        imageCache.delete(id);
-        imageCache.set(id, art);
+        cachedArtIds.delete(id);
+        cachedArtIds.add(id);
       }
       const limit = Math.max(recentArtLimit, ids.length);
-      for (const id of imageCache.keys()) {
-        if (imageCache.size <= limit) break;
-        imageCache.delete(id);
+      for (const id of cachedArtIds) {
+        if (cachedArtIds.size <= limit) break;
+        cachedArtIds.delete(id);
+        delete localImages[id];
       }
-      if (current) localImages = Object.fromEntries([...imageCache].filter((entry): entry is [string, Art] => Boolean(entry[1])));
     });
     return () => { current = false; };
   });
@@ -282,7 +309,7 @@
   }
 
   function selectAdjacentCard(key: string) {
-    const tile = galleryOrder.find(entry => entry.key === key);
+    const tile = galleryByKey.get(key);
     if (view.cardId && tile) selectTile(tile);
   }
 
@@ -303,8 +330,7 @@
   }
 
   function matchingGalleryTile(cardId: string, printingId?: string) {
-    return (printingId ? galleryOrder.find(entry => entry.card.id === cardId && entry.printing?.id === printingId) : undefined)
-      ?? galleryOrder.find(entry => entry.key === cardId);
+    return (printingId ? galleryByKey.get(`${cardId}:${printingId}`) : undefined) ?? galleryByKey.get(cardId);
   }
 
   async function prepareMorphTarget(cardId: string, printingId?: string) {
@@ -362,11 +388,7 @@
     <div class="collection-tools" class:docked={scopeDocked} inert={scopeDocked}>
       <CollectionScope {scope} counts={scopeCounts} hasHoldings={coverage !== 'none'} onChange={onScopeChange} />
     </div>
-    {#if coverage === 'none'}
-      <p class="scope-note">{emptyHint} 보유 기록이 없는 카드는 0으로 표시됩니다.</p>
-    {:else if scan?.mode === 'manual' && scope !== 'owned'}
-      <p class="scope-note">입력한 카드의 보유 수량만 확인할 수 있습니다. 카드 상세에서 수량을 수정하세요.</p>
-    {:else if coverage === 'partial' && scope !== 'owned'}
+    {#if coverage === 'partial' && scan?.mode !== 'manual' && scope !== 'owned'}
       <p class="scope-note">현재 카드풀에 보유 기록이 없는 카드는 0으로 표시됩니다. 전체 목록 스캔과 검토를 마치면 실제 미보유 여부를 확인할 수 있습니다.</p>
     {/if}
   {/if}
@@ -377,7 +399,7 @@
         <label class="search catalog-search">
           <Search size={17} aria-hidden="true" />
           <input type="search" aria-label="카드 통합검색" placeholder="카드 이름, 효과, 속성 통합검색"
-            bind:value={filters.query} />
+            onfocus={() => searchActivated = true} bind:value={filters.query} />
         </label>
         <button class="button outline advanced-toggle" class:enabled={advancedOpen || filterTags.length > 0}
           aria-expanded={advancedOpen} aria-controls="collection-advanced" onclick={() => advancedOpen = !advancedOpen}>
@@ -511,7 +533,7 @@
           {@const images = face ? [face] : !printing || printing.kind === 'base' ? cardArtCandidates(card.id, localImages[card.id], card.image) : []}
           {@const unknown = Boolean(printing && quantity === null)}
           {@const unassignedLabel = unassigned ? `가공 미확인 ${number.format(unassigned)}장` : ''}
-          <li data-card-key={key} aria-setsize={galleryOrder.length} aria-posinset={index + 1}
+          <li data-card-key={key} class:pinned={pinnedKeys.has(key)} aria-setsize={galleryOrder.length} aria-posinset={index + 1}
             style:grid-row={Math.floor(index / galleryColumns) + 1} style:grid-column={index % galleryColumns + 1}>
             <button class="card-tile" class:unowned={!catalogOnly && !quantity} aria-haspopup="dialog"
               onclick={(event) => openGalleryCard(event.currentTarget, tile)}
@@ -557,7 +579,7 @@
         <strong>도감의 모든 카드를 보유하고 있습니다</strong>
       {:else}
         <strong>집계된 카드가 없습니다</strong>
-        <p>{emptyHint}</p>
+        {#if hasPending}<p>검토 대기에서 카드 번호와 수량을 확인하세요.</p>{/if}
       {/if}
       {#if !catalogOnly}<button class="button outline" onclick={() => onScopeChange('all')}>전체 보기</button>{/if}
     </div>
@@ -679,6 +701,9 @@
     flex: none; aspect-ratio: 5 / 7; width: 100%; border-radius: 7px;
     display: grid; place-items: center; background: var(--art-surface);
   }
+  /* Offscreen art can skip painting while its tile keeps its measured size.
+     Focus and shared-element targets must always be available for capture. */
+  li:not(.pinned) .card-face { content-visibility: auto; }
   /* Paint the frame above the fading artwork so their edges don't overlap during the morph. */
   .card-face::after {
     content: ''; position: absolute; inset: 0; z-index: 1; pointer-events: none;

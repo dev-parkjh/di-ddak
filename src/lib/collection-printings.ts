@@ -1,7 +1,17 @@
-import type { cardPrintings } from '../../shared/card-printings.mjs';
+import { cardPrintings } from '../../shared/card-printings.mjs';
 import type { Item } from '../model';
 
 export type CollectionPrinting = ReturnType<typeof cardPrintings>[number];
+
+const labeledPrintings = new Map<string, readonly CollectionPrinting[]>();
+
+export function collectionGamePrintings(cardId: string): readonly CollectionPrinting[] {
+  const cached = labeledPrintings.get(cardId);
+  if (cached) return cached;
+  const entries = cardPrintings(cardId, { gameLabels: true });
+  if (entries.length) labeledPrintings.set(cardId, entries);
+  return entries;
+}
 
 export type CardSurface = NonNullable<CollectionPrinting['surface']>;
 

@@ -10,7 +10,7 @@ import { connect, devices } from './adb.mjs';
 import { isCardSource } from '../shared/card-sources.mjs';
 import { reviewedPrinting } from '../shared/card-printings.mjs';
 import { manualCardId } from '../shared/collection.mjs';
-import { parseScanSnapshot } from '../shared/scan-snapshot.mjs';
+import { parseScanSnapshot, readScanJson, sameScanContents } from '../shared/scan-snapshot.mjs';
 import { CARD_ID, fetchCatalog, parseSupplement } from './catalog.mjs';
 import { CARDS, COLORS, CRAFT, META, RELEASE, products, fetchDeckFeed } from './deck-feed.mjs';
 import { makePlans } from './deck-plan.mjs';
@@ -71,10 +71,10 @@ const catalogInfo = () => {
 };
 const scanResult = (run) => {
   if (!run) return null;
-  const { folder, storageId, backupId, ...data } = run;
+  const { folder, storageId, backupId, cardLabels, ...data } = run;
   const warning = data.warning || (data.mode !== 'manual' && !data.captureComplete
     && '저장된 스캔이 중간에 끝났습니다. 일부 카드가 빠졌을 수 있습니다.') || null;
-  return { ...data, warning, cards: collection(run, catalog()) };
+  return { ...data, warning, cards: collection(run, { cards: [...(cardLabels ?? []), ...catalog().cards] }) };
 };
 const result = () => scanResult(current);
 
@@ -191,6 +191,20 @@ async function cloudCollection(key) {
 }
 
 handle('cloud-read-collection', cloudCollection);
+
+async function restoreCollection(scan, cardLabels) {
+  const { id, cards, captureFrames, stitched, items, ...snapshot } = scan;
+  const matching = current?.id === id;
+  const session = matching ? current : await newRun(scans, snapshot.mode);
+  const evidence = new Map(matching ? current.items.map(({ index, list, detail, x, y }) => [index, { list, detail, x, y }]) : []);
+  const revised = { ...session, ...snapshot, id, manualQuantities: snapshot.manualQuantities, warning: snapshot.warning,
+    ...(matching ? {} : { backupId: id, storageId: session.id }),
+    ...(cardLabels ? { cardLabels } : {}),
+    items: items.map(({ list, detail, x, y, ...item }) => ({ ...item, ...evidence.get(item.index) })) };
+  await writeJson(join(revised.folder, 'manifest.json'), revised);
+  current = revised;
+}
+
 handle('cloud-use-collection', async key => {
   idle();
   if (cloudWriting) throw new Error('카드풀을 동기화하고 있습니다.');
@@ -217,15 +231,7 @@ handle('cloud-change-collection', async (key, expected, update) => {
     const local = await cloudCollection(key);
     if (local.cloudBase !== expected.cloudBase || (restoring && local.version !== expected.version)) return null;
     if (restoring && update.scan) {
-      const { id, cards, captureFrames, stitched, items, ...snapshot } = parseScanSnapshot(update.scan, catalog().cards);
-      const matching = current?.id === id;
-      const session = matching ? current : await newRun(scans, snapshot.mode);
-      const evidence = new Map(matching ? current.items.map(({ index, list, detail, x, y }) => [index, { list, detail, x, y }]) : []);
-      const revised = { ...session, ...snapshot, id, manualQuantities: snapshot.manualQuantities, warning: snapshot.warning,
-        ...(matching ? {} : { backupId: id, storageId: session.id }),
-        items: items.map(({ list, detail, x, y, ...item }) => ({ ...item, ...evidence.get(item.index) })) };
-      await writeJson(join(revised.folder, 'manifest.json'), revised);
-      current = revised;
+      await restoreCollection(parseScanSnapshot(update.scan, catalog().cards));
     } else if (restoring && current) {
       await resetRuns(scans, current.storageId ?? current.id);
       current = null;
@@ -238,6 +244,20 @@ handle('cloud-change-collection', async (key, expected, update) => {
   } finally {
     cloudWriting = false;
     if (restoring) writingReview = false;
+  }
+});
+
+handle('import-collection', async (text, previous) => {
+  idle();
+  if (!sameScanContents(current, previous)) throw new Error('카드풀이 변경되었습니다. 현재 카드풀을 확인해 주세요.');
+  writingReview = true;
+  try {
+    const scan = parseScanSnapshot(readScanJson(text), catalog().cards);
+    await restoreCollection(scan, scan.cards);
+    adviceJob?.abort();
+    return result();
+  } finally {
+    writingReview = false;
   }
 });
 
@@ -491,9 +511,14 @@ handle('open-captures', async () => {
   const error = await shell.openPath(current?.folder ?? scans);
   if (error) throw new Error(error);
 });
-handle('export', async (format) => {
-  if (!current || !['csv', 'json'].includes(format)) return false;
-  const snapshot = result();
+handle('export', async (format, fallbackToDevice) => {
+  if (!['csv', 'json'].includes(format)) return false;
+  const deviceFallback = fallbackToDevice === true;
+  const snapshot = result() ?? (deviceFallback && cloudKey !== 'current' ? scanResult(await latestRun(deviceScans)) : null);
+  if (!snapshot) {
+    if (deviceFallback) throw new Error('내보낼 카드풀이 없습니다.');
+    return false;
+  }
   const { canceled, filePath } = await dialog.showSaveDialog(window, {
     title: '보유 카드 내보내기',
     defaultPath: `alysion-${snapshot.createdAt.slice(0, 10)}.${format}`,

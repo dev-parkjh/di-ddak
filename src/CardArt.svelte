@@ -4,11 +4,13 @@
   import { cardArtCandidates } from './lib/card-details';
   import type { Art, DeckCard } from './model';
 
-  let { card, local }: { card: DeckCard | undefined; local?: Art } = $props();
+  let { card, local, measuring = false }: { card: DeckCard | undefined; local?: Art; measuring?: boolean } = $props();
 </script>
 
 <span class="card-art">
-  <CollectionArt images={card ? cardArtCandidates(card.id, local, card.image) : []} alt={card?.name}>
-    {#snippet empty()}<Layers2 size={20} aria-hidden="true" />{/snippet}
-  </CollectionArt>
+  {#if !measuring}
+    <CollectionArt images={card ? cardArtCandidates(card.id, local, card.image) : []} alt={card?.name}>
+      {#snippet empty()}<Layers2 size={20} aria-hidden="true" />{/snippet}
+    </CollectionArt>
+  {/if}
 </span>

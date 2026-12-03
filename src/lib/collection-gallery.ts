@@ -25,10 +25,6 @@ export type GalleryCard = {
   unassigned?: number;
 };
 
-export function collectionGalleryTiles(groups: GalleryCard[][]) {
-  return groups.flat().map((card, index) => ({ ...card, index }));
-}
-
 export function collectionGalleryRows(rowCount: number, stride: number, top: number, bottom: number) {
   const start = Math.min(rowCount, Math.max(0, Math.floor(top / stride) - overscan));
   const end = Math.min(rowCount, Math.max(start, Math.ceil(bottom / stride) + overscan));

@@ -22,9 +22,36 @@ function foilUrl(file: string) {
 
 const vertex = `#version 300 es
 out vec2 uv;
+out vec2 patternCoord1, patternCoord2;
+flat out float pulsePower;
+uniform highp int mode;
+uniform float seconds;
+uniform vec4 st1, st2;
+uniform vec3 motion1, motion2, normalPower;
+
+vec2 rotateUV(vec2 p, float degrees) {
+    float angle = radians(degrees);
+    float c = cos(angle), s = sin(angle);
+    return mat2(c, s, -s, c) * (p - 0.5) + 0.5;
+}
+vec2 patternUV(vec4 st, vec3 motion) {
+    return rotateUV(uv * st.xy + st.zw, motion.z) + seconds * motion.xy;
+}
 void main() {
     vec2 corner = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
     uv = corner;
+    // The texture transforms are affine across the full-screen triangle.
+    patternCoord1 = vec2(0.0);
+    patternCoord2 = vec2(0.0);
+    pulsePower = 0.0;
+    if (mode == 3) {
+        patternCoord1 = rotateUV(uv + seconds * motion1.xy, motion1.z);
+        float phase = 0.5 + 0.5 * sin(seconds * 6.2831853 / normalPower.z);
+        pulsePower = mix(normalPower.x, normalPower.y, phase);
+    } else if (mode != 0) {
+        patternCoord1 = patternUV(st1, motion1);
+        if (mode == 2) patternCoord2 = patternUV(st2, motion2);
+    }
     gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
@@ -66,8 +93,6 @@ export async function drawFoil(canvas: HTMLCanvasElement, layers: Layer[], signa
       load(url);
     }
   }
-  await Promise.all([...images.values()].map(image => image.decode()));
-  if (signal.aborted) return;
   const gl = canvas.getContext('webgl2', { antialias: false, depth: false, stencil: false });
   if (!gl) { onFrame('unavailable'); return; }
 
@@ -101,12 +126,17 @@ export async function drawFoil(canvas: HTMLCanvasElement, layers: Layer[], signa
       const shader = gl.createShader(type)!;
       gl.shaderSource(shader, source);
       gl.compileShader(shader);
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) || 'Shader error');
       gl.attachShader(program, shader);
       gl.deleteShader(shader);
     }
     gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) || 'Shader link error');
+    // Let the driver compile both stages while the card textures decode.
+    await Promise.all([...images.values()].map(image => image.decode()));
+    if (signal.aborted || gl.isContextLost()) return;
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      const logs = gl.getAttachedShaders(program)?.map(shader => gl.getShaderInfoLog(shader)).filter(Boolean);
+      throw new Error(logs?.join('\n') || gl.getProgramInfoLog(program) || 'Shader link error');
+    }
     gl.useProgram(program);
     const loc = (key: string) => gl.getUniformLocation(program, key);
     const uniforms = Object.fromEntries(['mode', 'seconds', 'underlayRadius', 'st1', 'st2', 'motion1', 'motion2', 'normalPower', 'intensity']
@@ -127,23 +157,31 @@ export async function drawFoil(canvas: HTMLCanvasElement, layers: Layer[], signa
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       textures.set(src, texture);
     }
-    const white = gl.createTexture();
+    images.clear();
+    const white = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, white);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    const boundTextures: WebGLTexture[] = [];
+    const bindInput = (unit: number, texture: WebGLTexture) => {
+      if (boundTextures[unit] === texture) return;
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      boundTextures[unit] = texture;
+    };
     const drawLayers = layers.map(({ src, finish, movie }, index) => {
       const mat = finish && materials[finish.material];
       const noise = mat && mat.mode !== 'normal' ? mat.maps : [];
       const maps = mat?.mode === 'normal' ? [mat.line, mat.normal] : noise.map(p => p.src);
       // Bind complete textures even for samplers unused by this shader branch.
-      const inputs = [src, finish && foilUrl(finish.mask), ...maps.map(foilUrl)];
+      const inputs = [src, finish && foilUrl(finish.mask), ...maps.map(foilUrl)]
+        .map(url => (url && textures.get(url)) || white);
       return (videoArtwork: WebGLTexture | null) => {
         for (let i = 0; i < 4; i++) {
-          gl.activeTexture(gl.TEXTURE0 + i);
-          const texture = i === 0 && movie ? videoArtwork : null;
-          gl.bindTexture(gl.TEXTURE_2D, texture ?? textures.get(inputs[i] || '') ?? white);
+          const texture = i === 0 && movie && videoArtwork ? videoArtwork : inputs[i] ?? white;
+          bindInput(i, texture);
         }
         gl.uniform1i(uniforms.mode, !mat ? 0 : mat.mode === 'inside' ? 1 : mat.mode === 'frame' ? 2 : 3);
         gl.uniform1f(uniforms.underlayRadius, index < layers.length - 1 ? frameUnderlayRadius : 0);
@@ -168,6 +206,9 @@ export async function drawFoil(canvas: HTMLCanvasElement, layers: Layer[], signa
     let videoTextureInitialized = false;
     let frameDrawn: FoilFrame = 'unavailable';
     let playing = false;
+    function requestDraw() {
+      if (!animation && !signal.aborted) animation = requestAnimationFrame(draw);
+    }
     function playVideo(playback: HTMLVideoElement) {
       void playback.play().catch(() => {
         if (video === playback && (!videoTextureInitialized || playing)) releaseVideo();
@@ -175,6 +216,7 @@ export async function drawFoil(canvas: HTMLCanvasElement, layers: Layer[], signa
     }
     function onVideoFrame(_now: number, frame: VideoFrameCallbackMetadata) {
       presentedTime = frame.mediaTime;
+      if (!videoTextureInitialized) requestDraw();
       frameCallback = video?.requestVideoFrameCallback(onVideoFrame);
     }
     if (movie && videoTexture) {
@@ -183,6 +225,7 @@ export async function drawFoil(canvas: HTMLCanvasElement, layers: Layer[], signa
       video.playsInline = true;
       video.loop = true;
       video.src = movie;
+      video.addEventListener('loadeddata', requestDraw, { once: true, signal });
       if (typeof video.requestVideoFrameCallback === 'function') {
         frameCallback = video.requestVideoFrameCallback(onVideoFrame);
       }
@@ -198,8 +241,10 @@ export async function drawFoil(canvas: HTMLCanvasElement, layers: Layer[], signa
       const decoded = presentedTime ?? video?.currentTime;
       if (videoTexture && video && video.readyState >= video.HAVE_CURRENT_DATA && decoded !== undefined && previousFrame !== decoded) {
         previousFrame = decoded;
+        // Uploads target the active unit even when its sampler binding is already current.
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, videoTexture);
+        boundTextures[0] = videoTexture;
         try {
           if (videoTextureInitialized) {
             gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, video);
@@ -226,7 +271,7 @@ export async function drawFoil(canvas: HTMLCanvasElement, layers: Layer[], signa
         frameDrawn = frame;
         onFrame(frame);
       }
-      if (playing || (video && !videoTextureInitialized)) animation = requestAnimationFrame(draw);
+      if (playing && (!movie || videoTextureInitialized)) requestDraw();
     }
     draw(start);
 
@@ -235,7 +280,7 @@ export async function drawFoil(canvas: HTMLCanvasElement, layers: Layer[], signa
       playing = active;
       if (playing) {
         if (video?.paused) playVideo(video);
-        if (!animation) animation = requestAnimationFrame(draw);
+        if (!movie || videoTextureInitialized) requestDraw();
       } else if (videoTextureInitialized) {
         video?.pause();
       }

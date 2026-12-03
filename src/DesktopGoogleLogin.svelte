@@ -50,12 +50,12 @@
     {#if !login}
       <p>디딱 앱에서 Google 로그인을 다시 시작해 주세요.</p>
     {:else if !config}
-      <p>이 사이트의 Google 백업을 사용하려면 Firebase 설정이 필요합니다.</p>
+      <p>Google 동기화를 사용하려면 Firebase 설정이 필요합니다.</p>
     {:else if returnUrl}
       <p role="status">Google 인증 정보를 앱으로 전달하고 있습니다.</p>
       <a class="button outline" href={returnUrl}>디딱 앱으로 돌아가기</a>
     {:else}
-      <p>카드풀을 백업할 Google 계정을 선택하세요.</p>
+      <p>카드풀을 동기화할 Google 계정을 선택하세요.</p>
       <GoogleSignInButton {pending} onclick={connect} />
       {#if error}<p class="login-error" role="alert">{error}</p>{/if}
     {/if}

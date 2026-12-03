@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { googleDesktopLogin } from '../../electron/google-login.mjs';
 import { latestRun, newRun, resetRuns, writeJson } from '../../electron/storage.mjs';
-import { backupPayload, backupRevision, emptyRevision, restoreBackup, syncDirection } from '../../shared/cloud-cardpool.mjs';
+import { backupPayload, backupRevision, deviceCollectionSummary, emptyRevision, restoreBackup, syncDirection } from '../../shared/cloud-cardpool.mjs';
 import { createDesktopLogin, desktopLoginCallback, parseDesktopLogin, sealGoogleCredential } from '../../shared/google-desktop-link.mjs';
 import { parseScanSnapshot } from '../../shared/scan-snapshot.mjs';
 
@@ -37,6 +37,16 @@ test('backup restores reviewed items, quantities and exclusions without device c
   assert.equal(sameScan.items[0].list, scan.items[0].list);
   assert.equal(backupPayload(sameScan), payload);
   assert.match(await backupRevision(payload), /^[a-f0-9]{64}$/);
+});
+
+test('device copy is offered only for saved holdings or scan items', () => {
+  const manual = quantities => parse({ ...scan, mode: 'manual', items: [], manualQuantities: quantities });
+  assert.equal(deviceCollectionSummary(null), undefined);
+  assert.equal(deviceCollectionSummary(manual({})), undefined);
+  assert.equal(deviceCollectionSummary(manual({ 'BT4-001': 0 })), undefined);
+  assert.deepEqual(deviceCollectionSummary(manual({ 'BT4-001': 2 })), { owned: 1, scanned: 0 });
+  assert.deepEqual(deviceCollectionSummary(parse(scan)), { owned: 2, scanned: 3 });
+  assert.deepEqual(deviceCollectionSummary(parse({ ...scan, items: [scan.items[2]], manualQuantities: {} })), { owned: 0, scanned: 1 });
 });
 
 test('sync uploads or restores one-sided changes and stops on competing changes', () => {

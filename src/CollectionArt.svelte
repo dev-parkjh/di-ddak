@@ -33,16 +33,17 @@
   const printing = $derived(current && 'printingId' in current ? current : undefined);
   const pending = $derived(printing ? load(printing) : undefined);
   const faceLanguage = $derived(gameText ? language : 'ko');
+  const preparePreview = $derived(Boolean(onPreviewStatus));
 
   $effect(() => {
-    if (!onPreviewStatus || !printing) return;
-    let active = true;
+    if (!preparePreview || !printing) return;
+    const controller = new AbortController();
     decoded = false;
     // The image elements handle individual failures and can fall back to other artwork.
-    void preloadPrintingFace(printing, faceLanguage).catch(() => {}).then(() => {
-      if (active) decoded = true;
+    void preloadPrintingFace(printing, faceLanguage, controller.signal).catch(() => {}).then(() => {
+      if (!controller.signal.aborted) decoded = true;
     });
-    return () => { active = false; };
+    return () => controller.abort();
   });
 
   $effect(() => {

@@ -12,7 +12,7 @@ function transitionArtwork(trigger?: HTMLButtonElement) {
   return trigger.querySelector<HTMLElement>('[data-card-detail-art]');
 }
 
-function setSurfaceGeometry(root: HTMLElement, artwork: HTMLElement, thumbnail: DOMRect) {
+function setSurfaceGeometry(artwork: HTMLElement, thumbnail: DOMRect) {
   const panel = document.querySelector('[data-card-detail-panel][open]');
   const preview = panel?.querySelector('[data-card-detail-preview]');
   if (!panel || !preview) return;
@@ -25,20 +25,20 @@ function setSurfaceGeometry(root: HTMLElement, artwork: HTMLElement, thumbnail: 
   const scaleX = thumbnail.width / card.width;
   const scaleY = thumbnail.height / card.height;
   // Register the card in both snapshots so the images occupy the same rectangle throughout the morph.
-  const properties = {
-    '--card-detail-thumbnail-width': `${thumbnail.width}px`,
-    '--card-detail-thumbnail-height': `${thumbnail.height}px`,
-    '--card-detail-thumbnail-radius': getComputedStyle(artwork).borderRadius,
-    '--card-detail-thumbnail-transform': `translate(${x}px, ${y}px) scale(${1 / scaleX}, ${1 / scaleY})`,
-    '--card-detail-panel-width': `${bounds.width}px`,
-    '--card-detail-panel-height': `${bounds.height}px`,
-    '--card-detail-panel-radius': getComputedStyle(panel).borderRadius,
-    '--card-detail-panel-transform': `translate(${-x * scaleX}px, ${-y * scaleY}px) scale(${scaleX}, ${scaleY})`
-  };
-  for (const [name, value] of Object.entries(properties)) root.style.setProperty(name, value);
-  return () => {
-    for (const name of Object.keys(properties)) root.style.removeProperty(name);
-  };
+  // Only the snapshot pseudo-elements use these values. Keep them out of the live gallery's cascade.
+  const geometry = document.createElement('style');
+  geometry.textContent = `::view-transition-group(card-detail-panel) {
+    --card-detail-thumbnail-width: ${thumbnail.width}px;
+    --card-detail-thumbnail-height: ${thumbnail.height}px;
+    --card-detail-thumbnail-radius: ${getComputedStyle(artwork).borderRadius};
+    --card-detail-thumbnail-transform: translate(${x}px, ${y}px) scale(${1 / scaleX}, ${1 / scaleY});
+    --card-detail-panel-width: ${bounds.width}px;
+    --card-detail-panel-height: ${bounds.height}px;
+    --card-detail-panel-radius: ${getComputedStyle(panel).borderRadius};
+    --card-detail-panel-transform: translate(${-x * scaleX}px, ${-y * scaleY}px) scale(${scaleX}, ${scaleY});
+  }`;
+  document.head.append(geometry);
+  return () => geometry.remove();
 }
 
 function morphCardDetail(artwork: HTMLElement, direction: Direction, update: () => void) {
@@ -46,7 +46,7 @@ function morphCardDetail(artwork: HTMLElement, direction: Direction, update: () 
   const opening = direction === 'opening';
   const thumbnail = artwork.getBoundingClientRect();
   if (!thumbnail.width || !thumbnail.height) return update();
-  let clearGeometry = opening ? undefined : setSurfaceGeometry(root, artwork, thumbnail);
+  let clearGeometry = opening ? undefined : setSurfaceGeometry(artwork, thumbnail);
   if (!opening && !clearGeometry) return update();
   root.dataset.cardDetailTransition = direction;
   if (opening) artwork.style.viewTransitionName = 'card-detail-panel';
@@ -58,7 +58,7 @@ function morphCardDetail(artwork: HTMLElement, direction: Direction, update: () 
     if (!opening) artwork.style.viewTransitionName = 'card-detail-panel';
     await tick();
     if (opening) {
-      clearGeometry = setSurfaceGeometry(root, artwork, thumbnail);
+      clearGeometry = setSurfaceGeometry(artwork, thumbnail);
       if (!clearGeometry) transition.skipTransition();
     }
   });

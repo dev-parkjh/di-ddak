@@ -163,7 +163,8 @@ def read_card_display(bundle_path, known_ids):
     known = set(known_ids)
     for row in _read_table(container, 'card_basic'):
         card = _canonical(row['number'])
-        if card not in known or not row['showid'] or row['rare_mapping'] == 42:
+        # Some unused alternate records have a display ID but no rarity.
+        if card not in known or not row['showid'] or row['rare_mapping'] == 42 or not row['rare']:
             continue
         kind = ('promo' if row['alter_card'] == 99 else 'alternate' if row['alter_card']
                 else 'foil' if row['foil_card'] else 'base')

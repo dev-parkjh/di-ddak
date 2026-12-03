@@ -67,15 +67,16 @@
   let cloudDesktop = $state<boolean>();
   let devices: Device[] = $state([]);
   let serial = $state('');
-  let result = $state<Scan | null>(null);
+  let result = $state.raw<Scan | null>(null);
   const catalogOnly = $derived(mobileBrowser && !result);
-  let catalog: Catalog = $state({ count: 0, officialCount: 0, updatedAt: null });
+  let catalog = $state.raw<Catalog>({ count: 0, officialCount: 0, updatedAt: null });
   let progress: Progress | null = $state(null);
   let busy = $state(false);
   let initializing = $state(true);
   let resettingScan = $state(false);
   let confirmingReset = $state(false);
   let resetScanDialog = $state<HTMLDialogElement>();
+  let importDialog: HTMLDialogElement;
   let resetScanError = $state('');
   let confirmDetails = $state(false);
   let stopping = $state(false);
@@ -87,9 +88,8 @@
   let savedDraft = $state(false);
   let launching = $state(false);
   let readingCatalog = $state(false);
-  let error = $state('');
-  let feedback = $state('');
-  let toast = $state<{ message: string }>();
+  type OperationToast = { message: string; kind?: 'warning' | 'instruction' };
+  let toast = $state<OperationToast>();
   let summaryHeading = $state<HTMLHeadingElement>();
   let scanHeading = $state<HTMLHeadingElement>();
   let scanHelpDialog = $state<HTMLDialogElement>();
@@ -128,8 +128,6 @@
   const pending = $derived((result?.items ?? []).filter((item) =>
     !item.excluded && (Boolean(item.reason) || !item.analyzed)));
   const hasPending = $derived(pending.length > 0);
-  const collectionScanHint = $derived(hasPending ? '검토 대기에서 카드 번호와 수량을 확인하세요.'
-    : '카드 상세에서 보유 수량을 직접 입력할 수 있습니다.');
   const coverage: ScanCoverage = $derived(!result ? 'none'
     : result.mode === 'device' && result.captureComplete && !hasPending && !result.warning ? 'complete' : 'partial');
   const collection = $derived(enrichCollection(cards, coverage, result?.manualQuantities));
@@ -166,7 +164,7 @@
   });
 
   $effect(() => {
-    if (!toast) return;
+    if (!toast || toast.kind) return;
     const timer = window.setTimeout(() => { toast = undefined; }, 3000);
     return () => window.clearTimeout(timer);
   });
@@ -192,8 +190,7 @@
   }
 
   function report(value: unknown) {
-    feedback = '';
-    error = message(value);
+    toast = { message: message(value), kind: 'warning' };
   }
 
   function readSidebarCollapsed() {
@@ -240,7 +237,7 @@
   async function usbConnection(action: 'request' | 'reconnect' | 'disconnect') {
     if (!usb || busy || (connectingUsb && action !== 'disconnect')) return;
     const attempt = ++usbAttempt;
-    error = ''; feedback = '';
+    toast = undefined;
     connectingUsb = action !== 'disconnect';
     try {
       if (action === 'request') {
@@ -400,10 +397,10 @@
   async function launch() {
     if (!ready || busy || launching) return;
     launching = true;
-    error = '';
+    toast = undefined;
     try {
       await api.launch(serial);
-      feedback = '알리시온을 열었습니다. 기기에서 카드 → 카드 목록을 열어 주세요.';
+      toast = { message: '알리시온을 열었습니다. 기기에서 카드 → 카드 목록을 열어 주세요.', kind: 'instruction' };
     } catch (value) {
       report(value);
     } finally {
@@ -413,8 +410,7 @@
 
   async function start(nextMode: 'device' | 'retry' | 'confirm') {
     if (reviewBusy) return;
-    error = '';
-    feedback = '';
+    toast = undefined;
     stopping = false;
     busy = true;
     progress = nextMode === 'device'
@@ -464,8 +460,6 @@
       savedDraft = false;
       clearReviewSelection();
       allEvidence = false;
-      error = '';
-      feedback = '';
       resetScanDialog?.close();
       await tick();
       summaryHeading?.focus({ preventScroll: true });
@@ -481,7 +475,7 @@
     if (!reviewDialog || reviewDialog.open || reviewOpen || initializing || cloudApplying) return;
     reviewCardId = cardId;
     if (manualReview) {
-      error = ''; feedback = '';
+      toast = undefined;
       reviewQuantity = result?.manualQuantities?.[cardId] ?? cards.find(card => card.id === cardId)?.quantity ?? 0;
     }
     reviewDialog.showModal();
@@ -549,7 +543,7 @@
     const item = selected;
     const request = evidenceRequest;
     savingReview = true;
-    error = ''; feedback = '';
+    toast = undefined;
     try {
       if (!excluded && (reviewQuantity === undefined || !reviewId.trim())) {
         throw new Error('카드 번호와 보유 수량을 입력해 주세요.');
@@ -574,7 +568,7 @@
   async function saveManualQuantity() {
     if (!manualReview || reviewQuantity === undefined || reviewBusy) return;
     savingReview = true;
-    error = ''; feedback = '';
+    toast = undefined;
     try {
       result = await api.setCardQuantity(result?.id ?? null, reviewCardId, reviewQuantity);
       toast = { message: '보유 카드 수량을 저장했습니다.' };
@@ -585,20 +579,29 @@
     }
   }
 
-  async function exportBackupFile() {
-    try { await api.export('json'); }
-    catch (value) { report(value); }
+  async function exportCollectionFile() {
+    try { await api.export('json', true); }
+    catch (value) { throw new Error(message(value)); }
   }
 
-  async function importBackupFile(file: File) {
-    if (backupBlocked || !cloudSignedIn) return;
-    if (result && !window.confirm('현재 Google 계정의 카드풀을 이 JSON으로 바꿀까요?')) return;
+  async function importCollectionFile(file: File) {
+    if (backupBlocked || !api.importCollection) return;
+    const previous = result;
     cloudApplying = true;
     try {
-      const { importWebScan } = await import('./web-collection');
-      result = await importWebScan(file);
-      if (usb) await checkSavedFrames();
-      toast = { message: '카드풀 JSON을 가져왔습니다.' };
+      if (previous) {
+        importDialog.returnValue = '';
+        importDialog.showModal();
+        const approved = await new Promise<boolean>(resolve => {
+          importDialog.addEventListener('close', () => resolve(importDialog.returnValue === 'import'), { once: true });
+        });
+        if (!approved) return;
+      }
+      result = await api.importCollection(await file.text(), previous);
+      clearReviewSelection();
+      allEvidence = false;
+      toast = { message: 'JSON에서 카드풀을 불러왔습니다.' };
+      if (usb) void checkSavedFrames().catch(report);
     } catch (value) {
       report(value);
     } finally {
@@ -615,26 +618,32 @@
   <button class="button outline full" onclick={stop} disabled={stopping}>중지</button>
 {/snippet}
 
-{#snippet operationNotice()}
-  {#if error || feedback}
-    <div class:warning={Boolean(error)} class="notice" role={error ? 'alert' : 'status'}>
-      {#if error}<CircleAlert size={17} />{:else}<Check size={17} />{/if}
-      <span>{error || feedback}</span>
-      <button class="icon-button" aria-label="알림 닫기" onclick={() => { error = ''; feedback = ''; }}><X size={16} /></button>
+{#snippet toastNotice(notice: OperationToast)}
+  {#key notice}
+    <div class="notice" class:warning={notice.kind === 'warning'}>
+      {#if notice.kind === 'warning'}
+        <CircleAlert size={17} aria-hidden="true" />
+      {:else}
+        <Check size={17} aria-hidden="true" />
+      {/if}
+      <span>{notice.message}</span>
+      {#if notice.kind}
+        <button type="button" class="icon-button" aria-label="알림 닫기" onclick={() => toast = undefined}>
+          <X size={16} aria-hidden="true" />
+        </button>
+      {/if}
     </div>
-  {/if}
+  {/key}
 {/snippet}
 
 {#snippet operationToast(visible: boolean)}
-  <div class="operation-toast" role="status">
-    {#if visible && toast}
-      {#key toast}
-        <div class="notice">
-          <Check size={17} aria-hidden="true" />
-          <span>{toast.message}</span>
-        </div>
-      {/key}
-    {/if}
+  <div class="operation-toast">
+    <div role="alert">
+      {#if visible && toast?.kind === 'warning'}{@render toastNotice(toast)}{/if}
+    </div>
+    <div role="status">
+      {#if visible && toast && toast.kind !== 'warning'}{@render toastNotice(toast)}{/if}
+    </div>
   </div>
 {/snippet}
 
@@ -683,8 +692,8 @@
     </nav>
     <div class="topbar-end">
       <CloudBackup controller={cloud} view={cloudView} configured={cloudConfigured} desktop={desktop && cloudDesktop === false} nativeLogin={cloudDesktop === true}
-        disabled={backupBlocked} exportDevice={result ? exportBackupFile : undefined}
-        openWebsite={api.openBackupWebsite} importDevice={!desktop ? importBackupFile : undefined} />
+        disabled={backupBlocked} exportDevice={exportCollectionFile}
+        openWebsite={api.openBackupWebsite} importDevice={api.importCollection ? importCollectionFile : undefined} />
       <button type="button" class="theme-toggle" aria-label="다크 모드" aria-pressed={darkMode}
         title={darkMode ? '라이트 모드로 전환' : '다크 모드로 전환'}
         onclick={() => { theme = darkMode ? 'light' : 'dark'; setTheme(theme); }}>
@@ -875,7 +884,6 @@
 
     <div class="workspace-scroll workspace-content-scroll" bind:this={contentScrollViewport}>
       <div class="workspace-status">
-        {#if !reviewOpen}{@render operationNotice()}{/if}
         {#if sidebarCollapsed && busy && !reviewOpen}
           <div class="panel scan-progress-inline collapsed-scan-progress">
             {@render scanProgress()}
@@ -899,7 +907,7 @@
                   <CollectionExplorer {collection} scan={result} {coverage} dropRates={catalog.dropRates} onReview={openReview} layoutWidth={galleryLayoutWidth}
                     bind:view={collectionView} ready={collectionReady} {scope} {scopeCounts} {scopeDocked} {scrollViewport}
                     onScopeChange={changeScope} onDockChange={dockScope}
-                    {catalogOnly} emptyHint={collectionScanHint} />
+                    {catalogOnly} {hasPending} />
                 {/key}
               </section>
             {/if}
@@ -912,6 +920,23 @@
 </div>
 
   {@render operationToast(!reviewOpen)}
+
+  <dialog class="review-dialog reset-scan-dialog" bind:this={importDialog} role="alertdialog"
+    aria-labelledby="import-collection-title" aria-describedby="import-collection-detail">
+    <header class="review-dialog-header">
+      <h2 id="import-collection-title">카드풀을 바꿀까요?</h2>
+    </header>
+    <div class="reset-scan-content">
+      <p id="import-collection-detail">
+        현재 카드풀을 선택한 JSON 파일의 내용으로 바꿉니다.
+        {#if cloudSignedIn}변경 사항은 같은 Google 계정의 다른 기기에도 동기화됩니다.{/if}
+      </p>
+      <form class="reset-scan-actions" method="dialog">
+        <button class="button outline" value="cancel">취소</button>
+        <button class="button primary" value="import">불러오기</button>
+      </form>
+    </div>
+  </dialog>
 
   <dialog class="review-dialog reset-scan-dialog" id="reset-scan" bind:this={resetScanDialog} role="alertdialog"
     aria-labelledby="reset-scan-title" aria-describedby="reset-scan-warning"
@@ -1000,10 +1025,9 @@
             disabled={manualReview && savingReview} bind:this={reviewClose}><X size={17} /></button>
         </form>
       </header>
-      {#if reviewOpen && (busy || error || feedback)}
+      {#if reviewOpen && busy}
         <div class="review-status">
-          {@render operationNotice()}
-          {#if busy}<div class="scan-progress-inline">{@render scanProgress()}</div>{/if}
+          <div class="scan-progress-inline">{@render scanProgress()}</div>
         </div>
       {/if}
     </div>

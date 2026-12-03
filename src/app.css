@@ -84,12 +84,12 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
-:root[data-card-detail-transition] {
+:root[data-card-detail-transition]::view-transition {
   --card-detail-duration: 340ms;
   --card-detail-ease: cubic-bezier(.4, 0, .6, 1);
   --card-detail-direction: normal;
 }
-:root[data-card-detail-transition="closing"] { --card-detail-direction: reverse; }
+:root[data-card-detail-transition="closing"]::view-transition { --card-detail-direction: reverse; }
 :root:has([data-card-detail-panel][open]) [data-card-detail-origin] { --card-detail-origin-opacity: 0; opacity: 0; }
 @media (prefers-reduced-motion: no-preference) {
   :root:has([data-card-detail-panel][open]:not([data-card-sliding])):not([data-card-detail-transition]) .card-gallery [data-card-detail-art] {
@@ -101,11 +101,16 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   animation-duration: var(--card-detail-duration);
   animation-timing-function: var(--card-detail-ease);
 }
-::view-transition-group(card-detail-panel) { z-index: 1; }
+::view-transition-group(card-detail-panel) {
+  z-index: 1;
+  /* Keep the UA's position animation. The rounded clip below replaces its per-frame box resizing. */
+  width: max(var(--card-detail-thumbnail-width), var(--card-detail-panel-width)) !important;
+  height: max(var(--card-detail-thumbnail-height), var(--card-detail-panel-height)) !important;
+}
 ::view-transition-image-pair(card-detail-panel) {
   overflow: clip;
   background: var(--floating-surface);
-  animation: card-detail-corners var(--card-detail-duration) var(--card-detail-ease) var(--card-detail-direction) both;
+  animation: card-detail-clip var(--card-detail-duration) var(--card-detail-ease) var(--card-detail-direction) both;
 }
 :root[data-card-detail-transition="opening"]::view-transition-old(card-detail-panel),
 :root[data-card-detail-transition="closing"]::view-transition-new(card-detail-panel) {
@@ -124,9 +129,15 @@ button:focus-visible, select:focus-visible, input:focus-visible {
     card-detail-panel-transform var(--card-detail-duration) var(--card-detail-ease) var(--card-detail-direction) both,
     card-detail-content var(--card-detail-duration) var(--card-detail-ease) var(--card-detail-direction) both;
 }
-@keyframes card-detail-corners {
-  from { border-radius: var(--card-detail-thumbnail-radius, 7px); }
-  to { border-radius: var(--card-detail-panel-radius, 14px); }
+@keyframes card-detail-clip {
+  from {
+    clip-path: inset(0 calc(100% - var(--card-detail-thumbnail-width)) calc(100% - var(--card-detail-thumbnail-height)) 0
+      round var(--card-detail-thumbnail-radius));
+  }
+  to {
+    clip-path: inset(0 calc(100% - var(--card-detail-panel-width)) calc(100% - var(--card-detail-panel-height)) 0
+      round var(--card-detail-panel-radius));
+  }
 }
 @keyframes card-detail-thumbnail {
   from { transform: translate(0, 0) scale(1); }
@@ -285,7 +296,6 @@ small { font-size: inherit; }
 @media (min-width: 720px) {
   .workspace-shell {
     --workspace-panel-top-gap: 22px;
-    --operation-toast-sidebar-space: calc(var(--collection-visible-sidebar) + var(--collection-visible-gap));
   }
   .deck-page { --deck-top-gap: var(--workspace-panel-top-gap); }
   .workspace-compact-scroll { display: contents; }
@@ -478,19 +488,20 @@ td.card-id { font-weight: 650; color: var(--accent); white-space: nowrap; font-v
 .operation-toast {
   position: fixed;
   z-index: 21;
-  inset-inline: calc(16px + var(--operation-toast-sidebar-space, 0px)) 16px;
+  inset-inline: 16px;
   inset-block-end: max(16px, env(safe-area-inset-bottom));
   display: flex;
   justify-content: center;
   pointer-events: none;
 }
+.operation-toast > div { min-inline-size: 0; max-inline-size: min(440px, 100%); }
 .operation-toast .notice {
-  max-inline-size: min(340px, 100%);
   margin: 0;
   padding: 9px 13px;
   border: 0;
   box-shadow: 0 3px 12px light-dark(rgb(25 33 55 / 22%), rgb(0 0 0 / 45%));
 }
+.operation-toast .icon-button { min-height: 32px; width: 32px; pointer-events: auto; }
 .scan-summary > .button { margin-top: 12px; }
 .result-notice { margin: 12px 0 0; }
 .review-dialog {
@@ -557,7 +568,7 @@ td.card-id { font-weight: 650; color: var(--accent); white-space: nowrap; font-v
 .manual-quantity-form .review-fields > label,
 .manual-quantity-form .review-fields input { inline-size: 100%; min-inline-size: 0; }
 .manual-quantity-form .review-save { min-inline-size: 76px; }
-.review-status .notice, .scan-progress-inline .job { margin: 0; }
+.scan-progress-inline .job { margin: 0; }
 .scan-progress-inline { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .scan-progress-inline .button { width: auto; }
 .collapsed-scan-progress { margin-bottom: 12px; padding: 10px 12px; }

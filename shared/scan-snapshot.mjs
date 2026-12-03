@@ -9,6 +9,20 @@ function invalid() {
   throw new Error('디딱에서 내보낸 스캔 결과 JSON을 선택해 주세요.');
 }
 
+export function readScanJson(text) {
+  try {
+    return JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch {
+    throw new Error('JSON 형식을 읽을 수 없습니다. 디딱에서 내보낸 JSON 파일을 확인해 주세요.');
+  }
+}
+
+export function sameScanContents(current, previous) {
+  return current?.id === previous?.id
+    && JSON.stringify(current?.items) === JSON.stringify(previous?.items)
+    && JSON.stringify(current?.manualQuantities) === JSON.stringify(previous?.manualQuantities);
+}
+
 function readItem(value) {
   if (!object(value) || !nonnegative(value.index) || value.index === 0) return invalid();
   if (value.id != null && (typeof value.id !== 'string' || !CARD_ID.test(value.id))) return invalid();

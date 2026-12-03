@@ -9,7 +9,8 @@ type RecipeSet = Record<string, GameFace>;
 const faces = new Map(Object.entries(index).map(([printingId, set]) => [printingId, { printingId, set }]));
 const recipes = import.meta.glob<RecipeSet>('../../data/game-card-web/recipes/*.json', { import: 'default' });
 const loadedSets = new Map<string, RecipeSet | Promise<RecipeSet>>();
-const pendingPreloads = new Map<string, Promise<void>>();
+// Keep shared art and symbols decoded while at least one mounted preview needs them.
+const previewTextures = new Map<string, { image: HTMLImageElement; ready: Promise<void>; users: number }>();
 const sources = import.meta.glob<string>('../../data/game-card-web/textures/*.webp', {
   eager: true, import: 'default', query: '?url&no-inline'
 });
@@ -73,24 +74,31 @@ export function localizeGameFace(face: GameFace, text: GameCardText, language: C
   return { ...face, symbols, labels, rules };
 }
 
-export function preloadPrintingFace(printing: PrintingFace, language: CardLanguage = 'ko') {
-  const key = `${printing.printingId}:${language}`;
-  let pending = pendingPreloads.get(key);
-  if (!pending) {
-    pending = decodePrintingFace(printing, language).finally(() => pendingPreloads.delete(key));
-    pendingPreloads.set(key, pending);
-  }
-  return pending;
-}
-
-async function decodePrintingFace(printing: PrintingFace, language: CardLanguage) {
+export async function preloadPrintingFace(printing: PrintingFace, language: CardLanguage, signal: AbortSignal) {
   const face = await loadPrintingFace(printing);
+  if (signal.aborted) return;
   const paths = new Set([face.art, ...face.symbols.map(symbol => localizedSymbol(symbol.src, language))]);
   if (face.portrait) paths.add(face.portrait.src);
 
-  await Promise.all([...paths].map(path => {
-    const image = new Image();
-    image.src = gameFaceAsset(path);
-    return image.decode();
-  }));
+  const textures = [...paths].map(path => {
+    let texture = previewTextures.get(path);
+    if (!texture) {
+      const image = new Image();
+      image.src = gameFaceAsset(path);
+      const ready = image.decode().catch(error => {
+        if (previewTextures.get(path)?.image === image) previewTextures.delete(path);
+        throw error;
+      });
+      texture = { image, ready, users: 0 };
+      previewTextures.set(path, texture);
+    }
+    texture.users++;
+    return { path, texture };
+  });
+  signal.addEventListener('abort', () => {
+    for (const { path, texture } of textures) {
+      if (--texture.users === 0 && previewTextures.get(path) === texture) previewTextures.delete(path);
+    }
+  }, { once: true });
+  await Promise.all(textures.map(({ texture }) => texture.ready));
 }

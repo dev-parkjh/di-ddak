@@ -28,6 +28,47 @@ test('live card face renders Korean text, source art, and the printing’s effec
   }
 });
 
+test('overlapping printing previews share decodes, retry failures and release their textures', async t => {
+  const base = faces.printingFace({ id: '151002' });
+  const foil = faces.printingFace({ id: '15100201' });
+  const face = await faces.loadPrintingFace(base);
+  const art = faces.gameFaceAsset(face.art);
+  const calls = [];
+  let failArt = true;
+  const previousImage = globalThis.Image;
+  globalThis.Image = class {
+    async decode() {
+      calls.push(this.src);
+      if (failArt && this.src === art) throw new Error('decode failed');
+    }
+  };
+  const baseView = new AbortController();
+  const foilView = new AbortController();
+  const nextView = new AbortController();
+  const reopened = new AbortController();
+  t.after(() => {
+    for (const view of [baseView, foilView, nextView, reopened]) view.abort();
+    if (previousImage) globalThis.Image = previousImage;
+    else delete globalThis.Image;
+  });
+
+  await assert.rejects(faces.preloadPrintingFace(base, 'ko', baseView.signal), /decode failed/);
+  const baseUrls = new Set(calls);
+  failArt = false;
+  const before = calls.length;
+  await faces.preloadPrintingFace(foil, 'ko', foilView.signal);
+  assert.deepEqual(calls.slice(before).filter(url => baseUrls.has(url)), [art]);
+  baseView.abort();
+  const retained = calls.length;
+  await faces.preloadPrintingFace(foil, 'ko', nextView.signal);
+  assert.equal(calls.length, retained);
+  foilView.abort();
+  nextView.abort();
+  const released = calls.length;
+  await faces.preloadPrintingFace(base, 'ko', reopened.signal);
+  assert.deepEqual(new Set(calls.slice(released)), baseUrls);
+});
+
 test('every reconstructed printing resolves its sources and fits its complete rule text', async () => {
   const registry = JSON.parse(await readFile(new URL('../../data/game-card-display/printings.json', import.meta.url), 'utf8'));
   const visible = text => text.replace(/[\s\u200b]/gu, '');
@@ -248,6 +289,10 @@ test('finish filters follow the game order and show only matching printing tiles
     ['일반판', '패러렐', '샤인', '샤인+']);
   assert.deepEqual(cardPrintings('BT4-088', { gameLabels: true }).map(printing => printing.label),
     ['일반판', '샤인', '샤인+', '디럭스 패러렐']);
+  assert.deepEqual(cardPrintings('BT2-011', { gameLabels: true }).map(printing => printing.label),
+    ['일반판', '샤인']);
+  assert.deepEqual(cardPrintings('BT2-070', { gameLabels: true }).map(printing => printing.label),
+    ['일반판', '샤인', '샤인+']);
 
   const collection = enrichCollection([], 'partial').filter(card => ['BT1-029', 'BT4-001', 'BD1-002'].includes(card.id));
   const view = emptyCollectionView();
@@ -268,6 +313,28 @@ test('finish filters follow the game order and show only matching printing tiles
     .matchAll(/<span class="printing-name[^"]*" title="([^"]+)"/g)].map(([, label]) => label);
   assert.deepEqual(labels(props), ['샤인+ 1']);
   assert.deepEqual(labels({ ...props, view: { ...view, showPrintings: true } }), ['샤인+ 1', '샤인+ 2', '샤인+ 3']);
+
+  const searchCards = enrichCollection([], 'partial').filter(card => ['BT1-110', 'BT4-088', 'BD1-002', 'BT2-011'].includes(card.id));
+  const searchProps = { ...props, collection: searchCards, scopeCounts: { all: 4, owned: 0, missing: 4 } };
+  function searchOptions(query, finish = [], showPrintings = false) {
+    const view = emptyCollectionView();
+    Object.assign(view.filters, { query, finish });
+    return { ...searchProps, view: { ...view, showPrintings } };
+  }
+  for (const finish of CARD_FINISHES) {
+    for (const showPrintings of [false, true]) {
+      const expected = labels(searchOptions('', [finish], showPrintings));
+      assert(expected.length > 0, finish);
+      assert.deepEqual(labels(searchOptions(finish, [], showPrintings)), expected);
+    }
+  }
+  assert.deepEqual(labels(searchOptions('페러렐')), ['패러렐']);
+  assert.deepEqual(labels(searchOptions('샤인＋ BT1-110')), ['샤인+']);
+  assert.deepEqual(labels(searchOptions('BD1-002 프리미엄  패러렐')), ['프리미엄 패러렐']);
+  assert.deepEqual(labels(searchOptions('디럭스패러렐')), ['디럭스 패러렐']);
+  assert.deepEqual(labels(searchOptions('패러렐 샤인+', ['샤인+'])), ['샤인+', '샤인+']);
+  const conflict = render(Explorer, { props: searchOptions('패러렐', ['샤인+']) }).body;
+  assert.match(conflict, /조건에 맞는 카드가 없습니다/);
 });
 
 test('detail places languages and printings in the keyboard-accessible details pane', async () => {

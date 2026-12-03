@@ -2,6 +2,13 @@ import { parseScanSnapshot } from './scan-snapshot.mjs';
 
 export const emptyRevision = 'empty';
 
+export function deviceCollectionSummary(scan) {
+  if (!scan) return undefined;
+  const owned = (scan.cards ?? []).filter(card => card.quantity > 0).length;
+  const scanned = scan.items?.length ?? 0;
+  return owned || scanned ? { owned, scanned } : undefined;
+}
+
 export function backupPayload(scan) {
   if (!scan) return 'null';
   const { items, manualQuantities, cards, warning, captureFrames, stitched, ...collection } = parseScanSnapshot(scan, []);

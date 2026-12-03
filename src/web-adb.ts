@@ -148,7 +148,7 @@ async function authenticate(next: Session, caller?: AbortSignal): Promise<WebAdb
       throw stop.reason;
     }
     if (error instanceof AdbDaemonWebUsbDevice.DeviceBusyError) {
-      throw new Error('다른 프로그램이 휴대폰의 ADB 연결을 사용하고 있습니다. Android Studio나 스캔 중인 탭의 연결을 해제하세요. PC ADB를 사용했다면 터미널에서 adb kill-server를 실행한 뒤 다시 연결하세요.');
+      throw new Error('휴대폰의 USB 디버깅 연결을 열 수 없습니다. Android Studio나 다른 스캔 탭에서 연결을 해제해 주세요. PC에서 ADB 서버가 실행 중이면 adb kill-server로 종료한 뒤 다시 연결하세요.');
     }
     throw new Error('USB 연결에 실패했습니다. 휴대폰의 USB 디버깅과 허용 창을 확인하세요. ' +
       (error instanceof Error ? error.message : String(error)));

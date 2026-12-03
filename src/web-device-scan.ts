@@ -1,10 +1,9 @@
 import { orderHints } from '../shared/card-order.mjs';
-import { identifySavedPrintings, resolveCardPrinting, observePrinting } from '../shared/card-printing-match.mjs';
 import { connectUsbDevice, type WebAdbDevice } from './web-adb';
 import { aggregate, commitDeviceScan, readWebCollection, readWebScan, resetWebScan, webCollectionAccount } from './web-collection';
 import type { Evidence, Item, Progress, Scan } from './model';
 import {
-  cardExposure, createBrowserRecognizer, cropCardEvidence, displacement, readGridFrame, type GridFrame
+  cardExposure, cropCardEvidence, displacement, readGridFrame, type GridFrame, type GridSample
 } from './lib/browser-vision';
 import {
   captureSession, captureZip, frameBlob, keepCaptures, newestDraft, storeFrame, storeSession, type CaptureSession
@@ -52,16 +51,16 @@ async function pause(ms: number, signal: AbortSignal) {
   });
 }
 
-type Shot = { frame: GridFrame; png: Blob };
+type Shot = { frame: GridSample; png: Blob };
 type Geometry = { width: number; height: number };
 
 async function captureGrid(device: WebAdbDevice, signal: AbortSignal, expected?: Geometry): Promise<Shot> {
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     const bytes = await device.capture(signal);
-    const png = new Blob([new Uint8Array(bytes)], { type: 'image/png' });
+    const png = new Blob([bytes], { type: 'image/png' });
     try {
-      const frame = await readGridFrame(png, expected);
+      const frame = await readGridFrame(png, expected, 'scroll');
       return { png, frame };
     } catch (error) {
       if (!expected || attempt >= 2 || !/카드 목록|그리드/.test(message(error))) throw error;
@@ -87,7 +86,7 @@ async function seekTop(device: WebAdbDevice, signal: AbortSignal) {
   throw new Error('보유 카드 목록의 맨 위를 확인하지 못했습니다.');
 }
 
-function planScroll(frame: GridFrame) {
+function planScroll(frame: GridSample) {
   const pitch = frame.rect.width / 8;
   const full = frame.rows.filter(row => row.full && !row.clippedTop && !row.clippedBottom);
   const rowHeight = full.length > 1 ? (full[full.length - 1].y - full[0].y) / (full.length - 1) : pitch * 1.42;
@@ -95,7 +94,7 @@ function planScroll(frame: GridFrame) {
   return { limit, target: Math.min(limit * 0.85, rowHeight * (full.length > 1 ? full.length - 1 : 0.62)), gain: 1.9 };
 }
 
-async function moveDown(device: WebAdbDevice, before: GridFrame, scroll: ReturnType<typeof planScroll>, signal: AbortSignal) {
+async function moveDown(device: WebAdbDevice, before: GridSample, scroll: ReturnType<typeof planScroll>, signal: AbortSignal) {
   const fraction = Math.max(0.09, Math.min(0.44, scroll.target / (before.rect.height * scroll.gain)));
   await device.foreground(signal);
   await device.swipe(before.rect, 1, signal, fraction);
@@ -192,6 +191,10 @@ async function analyse(session: CaptureSession, previous: Scan | null, signal: A
   const items: Item[] = [];
   if (rows.length) {
     progress('카드 인식 중', '카드 이미지 비교 자료를 불러오고 있습니다.');
+    const [{ createBrowserRecognizer }, { resolveCardPrinting }] = await Promise.all([
+      import('./lib/browser-recognizer'), import('../shared/card-printing-match.mjs')
+    ]);
+    signal.throwIfAborted();
     const recognizer = await createBrowserRecognizer(signal);
     const cache = new Map<string, GridFrame>();
     const read = async (file: string) => {
@@ -215,7 +218,7 @@ async function analyse(session: CaptureSession, previous: Scan | null, signal: A
         poses.sort((a, b) => Number(b.full) - Number(a.full) || a.quality - b.quality);
         const best = poses[0];
         const identities = new Map<string, string | undefined>();
-        const views: ReturnType<typeof observePrinting>[] = [];
+        const views: ReturnType<typeof recognizer.read>['view'][] = [];
         let quantity: number | null = null;
         let evidence = best;
         for (const pose of poses.slice(0, 3)) {
@@ -346,6 +349,7 @@ export async function publicEvidence(index: number): Promise<Evidence | null> {
 export async function publicPrintings(scanId: string, cardId: string): Promise<Record<number, string>> {
   const scan = await readWebScan();
   if (scan?.id !== scanId || !await hasPublicCapture(scanId)) return {};
+  const { identifySavedPrintings } = await import('../shared/card-printing-match.mjs');
   return identifySavedPrintings(scan.items, cardId, async (file: string) => readGridFrame(await frameBlob(scanId, file)), scan.captureFrames);
 }
 

@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('scanner', {
   cloudReadCollection: invoke('cloud-read-collection'),
   cloudChangeCollection: invoke('cloud-change-collection'),
   openBackupWebsite: invoke('open-backup-website'),
+  importCollection: invoke('import-collection'),
   resetScan: invoke('reset-scan'),
   devices: invoke('devices'),
   savedCardArt: invoke('saved-card-art'),

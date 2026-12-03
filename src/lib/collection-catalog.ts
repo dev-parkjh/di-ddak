@@ -1,10 +1,10 @@
 import snapshot from '../../data/decks.json';
 import { cardDirectory } from '../../electron/deck-plan.mjs';
 import { canonicalCardId, products, RARITIES } from '../../shared/card-data.mjs';
-import { cardFinish, cardPrintings } from '../../shared/card-printings.mjs';
+import { CARD_FINISHES, cardFinish, cardPrintings } from '../../shared/card-printings.mjs';
 import { cardDetail, cardDisplayStats } from './card-details';
 import { collectionEffectValues } from './collection-effects';
-import type { CollectionPrinting } from './collection-printings';
+import { collectionGamePrintings, type CollectionPrinting } from './collection-printings';
 import { gameCardSearchTexts, gameCardUi, gameRuleSections, visibleRuleText } from './game-card-localization';
 import type { Art, Card, CardEffectSection, Color, DeckCard, PackDropRates } from '../model';
 
@@ -47,6 +47,27 @@ export type CollectionSort = 'relevance' | 'id' | 'name' | 'quantity-desc' | 'qu
 
 export function emptyCollectionFilters(): CollectionFilters {
   return { query: '', colors: [], type: [], rarity: [], finish: [], pack: [], level: [], effect: [], quantity: [] };
+}
+
+// Match longer labels first so a specific finish stays together.
+const finishQueryLabels = [...CARD_FINISHES].sort((a, b) => b.length - a.length)
+  .map(label => label.replaceAll(' ', ' ?').replace('패러렐', '[패페]러렐').replace('+', '\\+')).join('|');
+const finishQueryPattern = new RegExp(`(?<![\\p{L}\\p{N}])(?:${finishQueryLabels})(?![\\p{L}\\p{N}+])`, 'gu');
+const finishBySearchLabel = new Map(CARD_FINISHES.map(label => [label.replaceAll(' ', ''), label]));
+
+export function collectionSearchFilters(filters: CollectionFilters) {
+  const searchedFinishes = new Set<string>();
+  const query = filters.query.normalize('NFKC').replace(/\s+/gu, ' ').replace(finishQueryPattern, label => {
+    const finish = finishBySearchLabel.get(label.replaceAll(' ', '').replace('페러렐', '패러렐'));
+    if (!finish) return label;
+    searchedFinishes.add(finish);
+    return ' ';
+  }).trim();
+  const selectedFinishes = filters.finish.length ? filters.finish : undefined;
+  const finishes = searchedFinishes.size
+    ? (selectedFinishes ?? [...searchedFinishes]).filter(finish => searchedFinishes.has(finish))
+    : selectedFinishes;
+  return { query, finishes };
 }
 
 const directory: ReadonlyMap<string, DeckCard & { traits: string[] }> = cardDirectory(snapshot, snapshot.official.cards);
@@ -142,7 +163,7 @@ export function collectionFacets(cards: CollectionCard[]) {
   };
 }
 
-type SearchEntry = { identity: string[]; attributes: string[]; rules: string[]; effects: string[] };
+type SearchEntry = { identity: string[]; attributes: string; rules: string; effects: string[] };
 type CollectionSearch = ReadonlyMap<string, SearchEntry>;
 
 function normalizeCardText(value: string): string {
@@ -159,6 +180,17 @@ function searchText(text: string): string {
 export function buildCollectionSearch(cards: CollectionCard[],
   localEffects: Readonly<Record<string, CardEffectSection[]>> = {}): CollectionSearch {
   const index = new Map<string, SearchEntry>();
+  // Rarities, traits, product names and localized labels recur across the catalog.
+  const normalizedAttributes = new Map<string, string>();
+  function normalizeAttribute(value: string) {
+    let text = normalizedAttributes.get(value);
+    if (text === undefined) {
+      text = searchText(value);
+      normalizedAttributes.set(value, text);
+    }
+    return text;
+  }
+
   for (const card of cards) {
     const detail = cardDetail(card.id);
     const stats = cardDisplayStats(card.id);
@@ -199,12 +231,13 @@ export function buildCollectionSearch(cards: CollectionCard[],
     if (localSections) attributes.push('알리시온 게임 파일 · 한국어');
 
     index.set(card.id, {
-      identity: identity.filter((value): value is string => Boolean(value)).map(normalizeCardText),
-      attributes: attributes.filter((value): value is string => Boolean(value)).map(searchText),
+      identity: [...new Set(identity.filter((value): value is string => Boolean(value)).map(normalizeCardText))],
+      // A NUL cannot occur in a normalized query. Preserve field and numeric boundaries in one scan.
+      attributes: [...new Set(attributes.filter((value): value is string => Boolean(value)).map(normalizeAttribute))].join('\0'),
       rules: [...new Set([
         ...effects.map(section => searchText(section.text)),
         ...gameRules.map(section => searchText(visibleRuleText(section.runs.map(run => run.text).join(''))))
-      ])],
+      ])].join('\0'),
       effects: collectionEffectValues(gameRules.flatMap(section => section.runs), effects)
     });
   }
@@ -229,25 +262,25 @@ function matchRank(entry: SearchEntry, terms: ReturnType<typeof queryTerms>): nu
   let rank = 0;
   for (const { text, pattern } of terms) {
     if (entry.identity.some(field => field.includes(text))) continue;
-    if (entry.attributes.some(field => pattern.test(field))) rank = Math.max(rank, 1);
-    else if (entry.rules.some(field => pattern.test(field))) rank = 2;
+    if (pattern.test(entry.attributes)) rank = Math.max(rank, 1);
+    else if (pattern.test(entry.rules)) rank = 2;
     else return null;
   }
   return rank;
 }
 
 export function filterCollection(cards: CollectionCard[], filters: CollectionFilters, sort: CollectionSort = 'id',
-  search?: CollectionSearch): CollectionCard[] {
-  const terms = queryTerms(filters.query);
+  search?: CollectionSearch, { query, finishes } = collectionSearchFilters(filters)): CollectionCard[] {
+  const terms = queryTerms(query);
   const selectedEffects = filters.effect;
   const index = terms.length || selectedEffects.length ? search ?? buildCollectionSearch(cards) : undefined;
-  const normalizedQuery = normalizeCardText(filters.query);
+  const normalizedQuery = normalizeCardText(query);
   const ranks = new Map<string, number>();
   const filtered = cards.filter((card) =>
     (!filters.colors.length || filters.colors.some((color) => card.colors.includes(color))) &&
     (!filters.type.length || filters.type.includes(card.type)) &&
     (!filters.rarity.length || filters.rarity.includes(card.rarity)) &&
-    (!filters.finish.length || cardPrintings(card.id).some(printing => filters.finish.includes(cardFinish(printing)))) &&
+    (!finishes || collectionGamePrintings(card.id).some(printing => finishes.includes(cardFinish(printing)))) &&
     (!filters.pack.length || filters.pack.some((pack) => card.packs.includes(pack))) &&
     (!filters.level.length || (card.level !== null && filters.level.includes(String(card.level)))) &&
     (!filters.quantity.length || (card.quantity !== null &&
