@@ -53,8 +53,8 @@
     <details class="standing">
       <summary>
         <small class="place">{row.tier !== null ? i + 1 : '—'}</small>
-        <strong>{names[row.id] ?? row.id.replaceAll('-', ' ')}</strong>
         <span class="deck-badge" data-tier={row.tier}>{row.tier !== null ? `Tier ${row.tier}` : '근거 부족'}</span>
+        <strong>{names[row.id] ?? row.id.replaceAll('-', ' ')}</strong>
         <small class="count">출처 {row.observations.length}곳</small><ChevronDown size={14} />
       </summary>
       <div class="evidence">
@@ -97,7 +97,7 @@
   small, .summary-info, .method { color: var(--muted); font-size: 12px; }
   .standing { border-block-start: 1px solid var(--section-divider); }
   summary { cursor: pointer; }
-  .standing > summary { display: grid; grid-template-columns: 2ch 1fr auto auto 14px; gap: 10px; align-items: center; min-height: 36px; font-size: 13px; }
+  .standing > summary { display: grid; grid-template-columns: 2ch max-content minmax(0, 1fr) auto 14px; gap: 10px; align-items: center; min-height: 36px; font-size: 13px; }
   .standing > summary::-webkit-details-marker { display: none; }
   .place, .count { font-variant-numeric: tabular-nums; }
   .standing[open] > summary :global(svg) { transform: rotate(180deg); }
@@ -108,8 +108,7 @@
   .method[open] { flex-basis: 100%; }
   .method p { max-inline-size: 75ch; margin: 8px 0; line-height: 1.55; }
   @container deck-workspace (max-width: 410px) {
-    .standing > summary { gap: 6px; }
+    .standing > summary { grid-template-columns: 2ch max-content minmax(0, 1fr) 14px; gap: 6px; }
     .count { display: none; }
-    .standing > summary { grid-template-columns: 2ch 1fr auto 14px; }
   }
 </style>
