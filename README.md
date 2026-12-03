@@ -146,7 +146,7 @@ npm run web
 3. **전체 덱**에서 구성표를, **획득처**에서 공식 팩과 스타터·엔트리 덱을 확인합니다. 스타터·엔트리 덱의 미션 비용은 CP와 별도로 표시합니다.
 4. Electron 앱 상단 **Codex**에서 ChatGPT로 로그인한 뒤 **Codex로 분석**을 누르면, 현재 색상의 후보에서 보유율과 부족한 핵심 카드를 비교해 한국어 추천 이유를 생성합니다. 이 버튼을 누르면 후보 덱 이름, 부족 수량, 예상 CP와 대체 후보가 Codex에 전달됩니다.
 
-- **티어덱 갱신**을 누르면 모든 사용자가 공유하는 서버 자료를 받습니다. 덱 목록의 **마지막 서버 갱신**은 수집에 성공한 시각입니다. 앱에 포함된 자료를 보고 있을 때는 **기본 자료 기준**으로 표시합니다.
+- **티어덱 갱신**을 누르면 모든 사용자가 공유하는 서버 자료를 받습니다. 종합 티어 제목 아래에 반영한 출처 수, 티어를 산정한 덱 수, 표시 중인 자료의 기준 시각(한국 시간)이 나옵니다.
 - **종합 티어**에서 상위 5종과 전체 덱 계열을 볼 수 있습니다. 덱을 펼치면 출처별 원래 티어, 대회 최고 순위, 마스터 게시 건수를 확인할 수 있습니다. 구성표가 없는 계열도 순위표에 포함합니다. 추천 덱의 **Tier**와 티어 정렬은 이 집계 결과를 사용합니다.
 - 가이드 6곳을 대조합니다. Game8 자료나 같은 출시 환경 표를 반복 반영하는 영향을 줄이기 위해 Digimon Lines·Game8·GachaGo는 한 자료군 안에서 평균을 냅니다. Gamerch, Simbozz, StashGG는 각각 한 표입니다. Gamerch와 StashGG가 자동 조회를 차단하면 서버가 마지막으로 읽은 평가와 배포 자료 중 더 최근에 확인한 평가를 사용합니다. 해당 출처의 확인 시각은 **집계 기준과 출처**에서 볼 수 있습니다. [Digimon Lines](https://digimon-lines.com/alysion) · [Game8](https://game8.jp/digimonalysion/727884) · [GachaGo](https://gachago.com/en/guides/digimon-alysion-tier-list) · [Gamerch](https://gamerch.com/digimon-alysion/1036536) · [Simbozz 12월 티어표](https://simbozz.gg/news/digimon-alysion-tier-list-december-2026) · [StashGG](https://stashgg.com/digimon-alysion/tier-list/)
 - 대회는 LDCC Shardbreaker #1의 덱별 최고 성적을 사용합니다. 4강까지 1, 8강까지 2로 환산하고 같은 대회를 기준으로 한 가이드와 한 자료군으로 묶습니다. 11월 29일 DigimonCard.io 모의전 결과를 정리한 DigimonAlysion.app에는 반 표를 줍니다. [AlysionCards 대회 결과](https://alysioncards.com/guides/ldcc-1-top8) · [DigimonAlysion.com 대회 기반 티어표](https://digimonalysion.com/tier-list) · [DigimonAlysion.app 모의전](https://digimonalysion.app/tier-list)

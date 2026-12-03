@@ -9,8 +9,9 @@
     fetchedAt?: string; publicTierAt?: string; onRefresh: () => void; refreshingTiers: boolean;
     refreshDisabled: boolean; tierMessage: string;
   } = $props();
-  const date = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'short', timeStyle: 'short' });
-  const savedCount = $derived(Object.keys(savedReportDates).length);
+  const date = new Intl.DateTimeFormat('ko-KR', {
+    dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23', timeZone: 'Asia/Seoul'
+  });
   let expanded = $state(false);
   const sourceById = new Map(metaSources.map(s => [s.id, s]));
   const names: Record<string, string> = {
@@ -44,10 +45,17 @@
       <RefreshCw size={15} aria-hidden="true" /> {refreshingTiers ? '서버 확인 중…' : '티어덱 갱신'}
     </button>
   </div>
-  <div class="summary-info">
-    {#if rows.length}<span>출처 {checked.length}/{metaSources.length}곳{savedCount ? ` (이전 확인 ${savedCount}곳)` : ''} · 티어 산정 {ranked}종</span>{/if}
-    {#if fetchedAt}<span>{publicTierAt ? '마지막 서버 갱신' : '기본 자료 기준'} <time datetime={fetchedAt}>{date.format(new Date(fetchedAt))}</time></span>{/if}
-  </div>
+  {#if rows.length || fetchedAt}
+    <p class="summary-info">
+      {#if rows.length}출처 {checked.length}곳 · 산정 {ranked}종{/if}
+      {#if fetchedAt}
+        {#if rows.length} · {/if}
+        <span title={publicTierAt ? '마지막 서버 갱신 (한국 시간)' : '기본 자료 기준 (한국 시간)'}>
+          <time datetime={fetchedAt}>{date.format(new Date(fetchedAt))}</time> 기준
+        </span>
+      {/if}
+    </p>
+  {/if}
   <small class="refresh-status" role="status">{tierMessage}</small>
   {#each (expanded ? rows : rows.slice(0, 5)) as row, i (row.id)}
     <details class="standing">
@@ -90,8 +98,9 @@
   .heading, .foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px 12px; }
   .heading { align-items: center; }
   .heading .button { min-height: 32px; }
-  .summary-info { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin-block: 4px 8px; }
-  .summary-info:empty, .refresh-status:empty { display: none; }
+  .summary-info { margin: 4px 0 8px; text-align: start; }
+  .summary-info > span { white-space: nowrap; }
+  .refresh-status:empty { display: none; }
   .refresh-status { display: block; margin-block: 4px 8px; }
   h2 { margin: 0; font-size: 15px; }
   small, .summary-info, .method { color: var(--muted); font-size: 12px; }
