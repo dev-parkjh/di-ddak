@@ -63,7 +63,7 @@
         <small class="place">{row.tier !== null ? i + 1 : '—'}</small>
         <span class="deck-badge" data-tier={row.tier}>{row.tier !== null ? `Tier ${row.tier}` : '근거 부족'}</span>
         <strong>{names[row.id] ?? row.id.replaceAll('-', ' ')}</strong>
-        <small class="count">출처 {row.observations.length}곳</small><ChevronDown size={14} />
+        <small class="count">출처 · {row.observations.length}</small><ChevronDown size={14} />
       </summary>
       <div class="evidence">
         {#if row.tier !== null}<small>환산 평균 {row.score?.toFixed(2)} · 평가 자료군 {row.groups}개</small>
