@@ -5,6 +5,7 @@ services:
       context: .
       args:
         VITE_RELEASE_REPOSITORY: "${VITE_RELEASE_REPOSITORY:-}"
+        VITE_FIREBASE_CONFIG: "${VITE_FIREBASE_CONFIG:-}"
     ports:
       - "${DI_DDAK_WEB_PORT:-8080}:8080"
     volumes:

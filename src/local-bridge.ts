@@ -1,4 +1,4 @@
-import { readWebScan, restoreLocalWebScan } from './web-collection';
+import { isAccountCollection, readWebScan, restoreLocalWebScan } from './web-collection';
 import type { Art, Device, Evidence, Progress, Scan, Scanner } from './model';
 
 type ScanState = { id: string; status: 'running' | 'done' | 'failed'; progress: Progress; error?: string };
@@ -20,7 +20,7 @@ const pendingJob = 'di-ddak-pending-scan';
 
 async function useScan(scan: Scan) {
   const result = await restoreLocalWebScan(scan);
-  if (result) localStorage.setItem(rememberSource, scan.id);
+  if (result && !isAccountCollection()) localStorage.setItem(rememberSource, scan.id);
   return result;
 }
 
@@ -62,7 +62,7 @@ export function localScanner(base: Scanner): Scanner {
     ...base, platform: 'local-web',
     async initial() {
       const initial = await base.initial();
-      if (initial.result && initial.result.id !== localStorage.getItem(rememberSource)) return initial;
+      if (isAccountCollection() || (initial.result && initial.result.id !== localStorage.getItem(rememberSource))) return initial;
       const local = await request<Scan | null>('latest');
       if (local && local.id !== initial.result?.id) initial.result = await useScan(local) ?? await readWebScan();
       return initial;

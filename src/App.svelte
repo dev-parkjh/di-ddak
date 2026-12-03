@@ -6,6 +6,7 @@
     Layers2, ListChecks, Maximize2, Minimize2, Moon, PanelLeft, Play, Plug, RefreshCw, ScanLine, Smartphone, Sun, Trash2, X
   } from '@lucide/svelte';
   import CodexIcon from './components/CodexIcon.svelte';
+  import CloudBackup from './CloudBackup.svelte';
   import CollectionExplorer from './CollectionExplorer.svelte';
   import CollectionScope from './CollectionScope.svelte';
   import DeckWorkspace from './DeckWorkspace.svelte';
@@ -13,12 +14,14 @@
   import Select from './Select.svelte';
   import WorkspaceHeader from './WorkspaceHeader.svelte';
   import { canonicalCardId } from '../shared/card-data.mjs';
+  import { readCloudConfig } from '../shared/firebase-config.mjs';
   import { cardPrintings, validPrinting } from '../shared/card-printings.mjs';
   import { MOSAIC_LAYOUT_VERSION } from '../shared/grid-vision.mjs';
   import { enrichCollection, type ScanCoverage, type Scope } from './lib/collection-catalog';
   import { collectionViewUrl, emptyCollectionView, readCollectionView } from './lib/collection-url';
   import { trackScrollbarActivity } from './lib/scrollbars';
   import { readTheme, setTheme } from './lib/theme';
+  import type { BackupView, createCloudBackup } from './lib/cloud-backup';
   import type { Catalog, CodexStatus, Device, Evidence, Item, Progress, Scan } from './model';
 
   let { mobileBrowser }: { mobileBrowser: boolean } = $props();
@@ -55,6 +58,13 @@
   let codex = $state<CodexStatus>({ status: 'unknown', message: '' });
   let accountOpen = $state(false);
   let accountBusy = $state(false);
+  const cloudConfig = readCloudConfig(import.meta.env.VITE_FIREBASE_CONFIG);
+  const cloudConfigured = Boolean(cloudConfig && window.isSecureContext);
+  let cloud = $state<ReturnType<typeof createCloudBackup>>();
+  let cloudView = $state<BackupView>({ phase: 'loading' });
+  let cloudApplying = $state(false);
+  let cloudSignedIn = $state(false);
+  let cloudDesktop = $state<boolean>();
   let devices: Device[] = $state([]);
   let serial = $state('');
   let result = $state<Scan | null>(null);
@@ -64,6 +74,7 @@
   let busy = $state(false);
   let initializing = $state(true);
   let resettingScan = $state(false);
+  let confirmingReset = $state(false);
   let resetScanDialog = $state<HTMLDialogElement>();
   let resetScanError = $state('');
   let confirmDetails = $state(false);
@@ -106,7 +117,8 @@
   })));
   const device = $derived(devices.find((entry) => entry.serial === serial));
   const ready = $derived(device?.status === 'device');
-  const reviewBusy = $derived(busy || savingReview || readingCatalog || resettingScan);
+  const reviewBusy = $derived(busy || savingReview || readingCatalog || resettingScan || cloudApplying);
+  const backupBlocked = $derived(initializing || reviewBusy || reviewOpen || confirmingReset);
   const hasScanData = $derived(Boolean(result || savedDraft));
   const collectionTitle = $derived(catalogOnly ? '전체 카드' : '카드풀');
   const decksTitle = $derived(catalogOnly ? '티어 덱 추천' : '덱 추천');
@@ -271,6 +283,34 @@
 
   onMount(trackScrollbarActivity);
   onMount(() => {
+    if (!cloudConfig || !cloudConfigured) return;
+    const config = cloudConfig;
+    let disposed = false;
+    void (async () => {
+      cloudDesktop = desktop && Boolean(await api.cloudAvailable?.());
+      if (desktop && !cloudDesktop) return;
+      const { createCloudBackup } = await import('./lib/cloud-backup');
+      if (disposed) return;
+      cloud = createCloudBackup(config, cloudDesktop ? api : undefined, {
+        blocked: () => backupBlocked,
+        lock: locked => { cloudApplying = locked; },
+        show: view => { cloudView = view; },
+        collection: (scan, signedIn) => {
+          result = scan;
+          cloudSignedIn = signedIn;
+          if (usb) void checkSavedFrames().catch(report);
+        }
+      });
+    })().catch(value => { cloudView = { phase: 'error', message: message(value) }; });
+    return () => { disposed = true; cloud?.stop(); };
+  });
+
+  $effect(() => {
+    result;
+    if (!backupBlocked) cloud?.wake();
+  });
+
+  onMount(() => {
     const disconnect = api.onProgress((event) => { progress = event; });
     const stopAccount = api.onCodexChange((state) => { codex = state; });
     const stopUsb = usb?.onChange(() => { void refreshDevices(); });
@@ -409,6 +449,7 @@
     if (initializing || reviewBusy || !hasScanData) return;
     resetScanError = '';
     resetScanDialog?.showModal();
+    confirmingReset = Boolean(resetScanDialog?.open);
   }
 
   async function resetScan() {
@@ -437,7 +478,7 @@
   }
 
   function openReview(cardId = '') {
-    if (!reviewDialog || reviewDialog.open || reviewOpen || initializing) return;
+    if (!reviewDialog || reviewDialog.open || reviewOpen || initializing || cloudApplying) return;
     reviewCardId = cardId;
     if (manualReview) {
       error = ''; feedback = '';
@@ -515,7 +556,7 @@
       }
       const printingId = availablePrintings.some(printing => printing.id === reviewPrinting)
         ? reviewPrinting : item.printingId === undefined ? undefined : null;
-      result = await api.review(item.index, { id: reviewId, quantity: reviewQuantity ?? 0, excluded, printingId });
+      result = await api.review(item.index, { id: reviewId, quantity: reviewQuantity ?? 0, excluded, printingId }, result?.id);
       if (reviewDialog?.open && request === evidenceRequest) {
         const updatedItem = reviewItems.find(entry => entry.index === item.index);
         void selectReviewItem(updatedItem ?? firstReviewItem(), true);
@@ -541,6 +582,27 @@
       report(value);
     } finally {
       savingReview = false;
+    }
+  }
+
+  async function exportBackupFile() {
+    try { await api.export('json'); }
+    catch (value) { report(value); }
+  }
+
+  async function importBackupFile(file: File) {
+    if (backupBlocked || !cloudSignedIn) return;
+    if (result && !window.confirm('현재 Google 계정의 카드풀을 이 JSON으로 바꿀까요?')) return;
+    cloudApplying = true;
+    try {
+      const { importWebScan } = await import('./web-collection');
+      result = await importWebScan(file);
+      if (usb) await checkSavedFrames();
+      toast = { message: '카드풀 JSON을 가져왔습니다.' };
+    } catch (value) {
+      report(value);
+    } finally {
+      cloudApplying = false;
     }
   }
 </script>
@@ -620,6 +682,9 @@
       {/if}
     </nav>
     <div class="topbar-end">
+      <CloudBackup controller={cloud} view={cloudView} configured={cloudConfigured} desktop={desktop && cloudDesktop === false} nativeLogin={cloudDesktop === true}
+        disabled={backupBlocked} exportDevice={result ? exportBackupFile : undefined}
+        openWebsite={api.openBackupWebsite} importDevice={!desktop ? importBackupFile : undefined} />
       <button type="button" class="theme-toggle" aria-label="다크 모드" aria-pressed={darkMode}
         title={darkMode ? '라이트 모드로 전환' : '다크 모드로 전환'}
         onclick={() => { theme = darkMode ? 'light' : 'dark'; setTheme(theme); }}>
@@ -850,6 +915,7 @@
 
   <dialog class="review-dialog reset-scan-dialog" id="reset-scan" bind:this={resetScanDialog} role="alertdialog"
     aria-labelledby="reset-scan-title" aria-describedby="reset-scan-warning"
+    onclose={() => { confirmingReset = false; }}
     oncancel={(event) => { if (resettingScan) event.preventDefault(); }}>
     <header class="review-dialog-header">
       <h2 id="reset-scan-title">{result?.mode === 'manual' ? '카드풀을 초기화할까요?' : '스캔 데이터를 초기화할까요?'}</h2>
@@ -857,7 +923,9 @@
     <div class="reset-scan-content">
       <p id="reset-scan-warning">{result?.mode === 'manual'
         ? '직접 입력한 보유 수량이 삭제됩니다. 초기화한 기록은 앱에서 복구할 수 없습니다.'
-        : '저장된 스캔 결과와 보유 카드 수량, 검토 내역이 초기화됩니다. 초기화한 기록은 앱에서 복구할 수 없습니다.'}</p>
+        : '저장된 스캔 결과와 보유 카드 수량, 검토 내역이 초기화됩니다. 초기화한 기록은 앱에서 복구할 수 없습니다.'}
+        {#if cloudSignedIn} 초기화가 같은 Google 계정의 다른 기기에도 적용됩니다.{/if}
+      </p>
       {#if resetScanError}
         <div class="notice warning" role="alert"><CircleAlert size={16} aria-hidden="true" /><span>{resetScanError}</span></div>
       {/if}

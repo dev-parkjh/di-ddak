@@ -1,13 +1,16 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from 'electron';
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import sharp from 'sharp';
-import { rendererURL } from './renderer-url.mjs';
+import { pagesURL, rendererURL } from './renderer-url.mjs';
+import { googleDesktopLogin } from './google-login.mjs';
 import { connect, devices } from './adb.mjs';
 import { isCardSource } from '../shared/card-sources.mjs';
 import { reviewedPrinting } from '../shared/card-printings.mjs';
 import { manualCardId } from '../shared/collection.mjs';
+import { parseScanSnapshot } from '../shared/scan-snapshot.mjs';
 import { CARD_ID, fetchCatalog, parseSupplement } from './catalog.mjs';
 import { CARDS, COLORS, CRAFT, META, RELEASE, products, fetchDeckFeed } from './deck-feed.mjs';
 import { makePlans } from './deck-plan.mjs';
@@ -32,7 +35,11 @@ const isAppPage = url => url?.split(/[?#]/, 1)[0] === page;
 app.setName('디딱');
 const root = app.getPath('userData');
 const pictures = personalArt(root);
-const scans = join(root, 'scans');
+const deviceScans = join(root, 'scans');
+let scans = deviceScans;
+let cloudKey = 'current';
+let googleJob;
+let cloudWriting = false;
 const deckCache = join(root, 'deck-data.json');
 const deckAdviceCache = join(root, 'codex-deck-advice.json');
 const deckSnapshot = fileURLToPath(new URL('../data/decks.json', import.meta.url));
@@ -62,13 +69,14 @@ const catalogInfo = () => {
   const { cards, updatedAt, officialCount } = catalog();
   return { count: cards.length, updatedAt, officialCount, dropRates: official.dropRates };
 };
-const result = () => {
-  if (!current) return null;
-  const { folder, ...data } = current;
+const scanResult = (run) => {
+  if (!run) return null;
+  const { folder, storageId, backupId, ...data } = run;
   const warning = data.warning || (data.mode !== 'manual' && !data.captureComplete
     && '저장된 스캔이 중간에 끝났습니다. 일부 카드가 빠졌을 수 있습니다.') || null;
-  return { ...data, warning, cards: collection(current, catalog()) };
+  return { ...data, warning, cards: collection(run, catalog()) };
 };
+const result = () => scanResult(current);
 
 function handle(name, callback) {
   ipcMain.handle(name, (event, ...args) => {
@@ -149,17 +157,96 @@ function createWindow() {
   window.webContents.on('will-navigate', (event) => { if (!isAppPage(event.url)) event.preventDefault(); });
   window.webContents.on('will-redirect', (event) => event.preventDefault());
   window.once('ready-to-show', () => window.show());
-  window.on('closed', () => { window = undefined; });
+  window.on('closed', () => { googleJob?.abort(); window = undefined; });
   return window.loadURL(page);
 }
 
 handle('initial', () => ({ catalog: catalogInfo(), result: result() }));
+handle('open-backup-website', () => shell.openExternal(pagesURL));
+handle('cloud-available', () => true);
+handle('cloud-login', async () => {
+  if (googleJob) throw new Error('브라우저에서 진행 중인 Google 로그인을 완료해 주세요.');
+  googleJob = new AbortController();
+  try {
+    const credential = await googleDesktopLogin(page, url => shell.openExternal(url), googleJob.signal);
+    window?.focus();
+    return credential;
+  }
+  finally { googleJob = undefined; }
+});
+handle('cloud-cancel-login', () => { googleJob?.abort(); });
+
+function accountScans(key) {
+  if (key === 'current') return deviceScans;
+  if (typeof key !== 'string' || !/^account:[a-z0-9-]{1,63}:[\w-]{1,128}$/.test(key)) throw new Error('카드풀 계정이 올바르지 않습니다.');
+  return join(root, 'account-scans', createHash('sha256').update(key).digest('hex'));
+}
+
+async function cloudCollection(key) {
+  const directory = accountScans(key);
+  if (key !== 'current' && key !== cloudKey) throw new Error('카드풀 계정이 바뀌었습니다.');
+  const scan = scanResult(key === cloudKey ? current : await latestRun(directory));
+  const cloudBase = key === 'current' ? undefined : await readJson(join(directory, 'cloud-base.json'), undefined);
+  return { scan, resetAt: '', cloudBase, version: createHash('sha256').update(JSON.stringify(scan)).digest('hex') };
+}
+
+handle('cloud-read-collection', cloudCollection);
+handle('cloud-use-collection', async key => {
+  idle();
+  if (cloudWriting) throw new Error('카드풀을 동기화하고 있습니다.');
+  const directory = accountScans(key);
+  writingReview = true;
+  try {
+    await mkdir(directory, { recursive: true });
+    const run = await latestRun(directory);
+    scans = directory;
+    cloudKey = key;
+    current = run;
+    adviceJob?.abort();
+    return await cloudCollection(key);
+  } finally { writingReview = false; }
+});
+
+handle('cloud-change-collection', async (key, expected, update) => {
+  if (key === 'current' || key !== cloudKey) throw new Error('카드풀 계정이 바뀌었습니다.');
+  if (cloudWriting) return null;
+  const restoring = Object.hasOwn(update, 'scan');
+  if (restoring) { idle(); writingReview = true; }
+  cloudWriting = true;
+  try {
+    const local = await cloudCollection(key);
+    if (local.cloudBase !== expected.cloudBase || (restoring && local.version !== expected.version)) return null;
+    if (restoring && update.scan) {
+      const { id, cards, captureFrames, stitched, items, ...snapshot } = parseScanSnapshot(update.scan, catalog().cards);
+      const matching = current?.id === id;
+      const session = matching ? current : await newRun(scans, snapshot.mode);
+      const evidence = new Map(matching ? current.items.map(({ index, list, detail, x, y }) => [index, { list, detail, x, y }]) : []);
+      const revised = { ...session, ...snapshot, id, manualQuantities: snapshot.manualQuantities, warning: snapshot.warning,
+        ...(matching ? {} : { backupId: id, storageId: session.id }),
+        items: items.map(({ list, detail, x, y, ...item }) => ({ ...item, ...evidence.get(item.index) })) };
+      await writeJson(join(revised.folder, 'manifest.json'), revised);
+      current = revised;
+    } else if (restoring && current) {
+      await resetRuns(scans, current.storageId ?? current.id);
+      current = null;
+    }
+    if (restoring) adviceJob?.abort();
+    if (typeof update.cloudBase === 'string' && /^(?:empty|[a-f0-9]{64})$/.test(update.cloudBase)) {
+      await writeJson(join(scans, 'cloud-base.json'), update.cloudBase);
+    }
+    return await cloudCollection(key);
+  } finally {
+    cloudWriting = false;
+    if (restoring) writingReview = false;
+  }
+});
+
 handle('reset-scan', async (id) => {
   idle();
   if (!current || current.id !== id) throw new Error('스캔 결과가 변경되었습니다. 현재 결과를 확인해 주세요.');
   resettingScan = true;
   try {
-    await resetRuns(scans, current.id);
+    await resetRuns(scans, current.storageId ?? current.id);
     current = null;
     adviceJob?.abort();
   } finally {
@@ -315,7 +402,7 @@ handle('retry', async () => {
         await stitchAndAnalyze(session, ocr, signal, progress, options);
       }
       await analyzeSavedList(session, ocr, signal, progress, options);
-      const previous = await latestRun(scans, { before: session.id, completeDevice: true }).catch(() => null);
+      const previous = await latestRun(scans, { before: session.storageId ?? session.id, completeDevice: true }).catch(() => null);
       await recoverPriorIdentities(session, previous, signal, options);
     }
     if (session.captureComplete) session.warning = null;
@@ -345,8 +432,9 @@ handle('evidence', async (index) => {
   return { url: `data:image/png;base64,${image.toString('base64')}`,
     x: item.detail || crop ? null : item.x ?? null, y: item.detail || crop ? null : item.y ?? null };
 });
-handle('review', async (index, update) => {
+handle('review', async (index, update, scanId) => {
   idle();
+  if (scanId !== undefined && current?.id !== scanId) throw new Error('스캔 결과가 변경되었습니다. 현재 결과를 확인해 주세요.');
   const item = current?.items.find((entry) => entry.index === index);
   if (!item) throw new Error('저장된 카드 항목을 찾지 못했습니다.');
   const id = typeof update?.id === 'string' ? update.id.trim().toUpperCase() : '';
@@ -440,6 +528,7 @@ app.whenReady().then(async () => {
 }).catch(showStartupError);
 
 app.on('before-quit', (event) => {
+  googleJob?.abort();
   adviceJob?.abort();
   codex.stopServer();
   if (!active) return;

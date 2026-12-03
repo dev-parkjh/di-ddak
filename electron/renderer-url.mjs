@@ -1,4 +1,4 @@
-const pagesURL = 'https://dev-parkjh.github.io/di-ddak/';
+export const pagesURL = 'https://dev-parkjh.github.io/di-ddak/';
 
 export function rendererURL(packaged, developmentURL) {
   if (packaged || !developmentURL) return pagesURL;

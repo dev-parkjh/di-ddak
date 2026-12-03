@@ -34,8 +34,10 @@ export async function latestRun(root, { before, completeDevice = false } = {}) {
     if (before && id >= before) continue;
     const folder = join(root, id);
     const run = await readJson(join(folder, 'manifest.json'), null);
-    if (completeDevice && (run?.mode !== 'device' || !run.captureComplete)) continue;
-    if (run?.mode === 'manual' || run?.items?.length || run?.captureComplete || run?.captureFrames?.length) return { ...run, id, folder };
+    if (completeDevice && (run?.mode !== 'device' || !run.captureComplete || (run.backupId && !run.captureFrames?.length))) continue;
+    if (run?.backupId || run?.mode === 'manual' || run?.items?.length || run?.captureComplete || run?.captureFrames?.length) {
+      return { ...run, id: run.backupId ?? id, folder, ...(run.backupId ? { storageId: id } : {}) };
+    }
   }
   return null;
 }

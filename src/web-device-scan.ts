@@ -1,7 +1,7 @@
 import { orderHints } from '../shared/card-order.mjs';
 import { identifySavedPrintings, resolveCardPrinting, observePrinting } from '../shared/card-printing-match.mjs';
 import { connectUsbDevice, type WebAdbDevice } from './web-adb';
-import { aggregate, commitDeviceScan, readWebCollection, readWebScan, resetWebScan } from './web-collection';
+import { aggregate, commitDeviceScan, readWebCollection, readWebScan, resetWebScan, webCollectionAccount } from './web-collection';
 import type { Evidence, Item, Progress, Scan } from './model';
 import {
   cardExposure, createBrowserRecognizer, cropCardEvidence, displacement, readGridFrame, type GridFrame
@@ -130,7 +130,7 @@ async function captureList(session: CaptureSession, device: WebAdbDevice, previo
     const frames = [...session.frames, { file, offset }];
     await storeFrame({ ...session, frames }, file, shot.png);
     session.frames = frames;
-    if (page === 1) await keepCaptures([session.id, previousId]);
+    if (page === 1) await keepCaptures([session.id, previousId], session.account);
     progress('목록 촬영 중', page + '화면 저장');
     if (!shot.frame.empty) {
       let next = await moveDown(device, shot.frame, scroll, signal);
@@ -278,7 +278,7 @@ async function publish(session: CaptureSession, previous: Scan | null, signal: A
   // The collection is already committed if a tab closes between these transactions.
   session.published = true;
   await storeSession(session);
-  await keepCaptures([session.id]);
+  await keepCaptures([session.id], webCollectionAccount());
   return result;
 }
 
@@ -288,7 +288,7 @@ export function scanPublicDevice(serial: string, confirmDetails = false): Promis
     const previous = await readWebScan();
     const device = await connectUsbDevice(serial, signal);
     const session: CaptureSession = { id: crypto.randomUUID(), createdAt: new Date().toISOString(),
-      frames: [], complete: false, published: false };
+      frames: [], complete: false, published: false, account: webCollectionAccount() };
     try {
       await captureList(session, device, previous?.id, signal);
       return await publish(session, previous, signal, false);
@@ -305,7 +305,7 @@ export async function hasPublicCapture(id: string) { return Boolean(id && await 
 
 export async function hasPublicDraft() {
   const { scan, resetAt } = await readWebCollection();
-  const draft = await newestDraft(resetAt);
+  const draft = await newestDraft(resetAt, webCollectionAccount());
   return Boolean(draft?.frames.length && draft.id !== scan?.id);
 }
 
@@ -314,7 +314,7 @@ export const resetPublicScan = (id: string | null) => exclusive(() => resetWebSc
 export function retryPublicScan(): Promise<Scan | null> {
   return exclusive(async signal => {
     const { scan: previous, resetAt } = await readWebCollection();
-    const draft = await newestDraft(resetAt);
+    const draft = await newestDraft(resetAt, webCollectionAccount());
     const session = draft ?? (previous && await captureSession(previous.id));
     if (!session?.frames.length) throw new Error('이 브라우저에서 저장한 USB 촬영을 찾지 못했습니다.');
     return publish(session, previous, signal, true);

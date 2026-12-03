@@ -20,6 +20,7 @@ export type Scan = {
   manualQuantities?: Record<string, number>;
   captureComplete: boolean; stitched?: string; mosaicLayoutVersion?: number; captureFrames?: { file: string; offset: number }[]; warning?: string; items: Item[]; cards: Card[];
 };
+export type CollectionState = { scan: Scan | null; resetAt: string; version?: string; cloudBase?: string };
 export type Progress = { label: string; detail: string };
 export type Evidence = { url: string; x: number | null; y: number | null };
 export type Color = 'Red' | 'Blue' | 'Yellow' | 'Green' | 'Black' | 'Purple' | 'White';
@@ -70,6 +71,13 @@ export type Scanner = {
   onCodexAdviceProgress?(callback: (progress: CodexAdviceProgress) => void): () => void;
   codexStop(): Promise<void>;
   initial(): Promise<{ catalog: Catalog; result: Scan | null }>;
+  cloudAvailable?(): Promise<boolean>;
+  cloudLogin?(): Promise<string | { idToken?: string; accessToken?: string }>;
+  cloudCancelLogin?(): Promise<void>;
+  cloudUseCollection?(key: string): Promise<CollectionState>;
+  cloudReadCollection?(key: string): Promise<CollectionState>;
+  cloudChangeCollection?(key: string, expected: CollectionState, update: Partial<CollectionState>): Promise<CollectionState | null>;
+  openBackupWebsite?(): Promise<void>;
   resetScan(id: string | null): Promise<void>;
   devices(): Promise<Device[]>;
   webUsb?: {
@@ -93,7 +101,7 @@ export type Scanner = {
   cancel(): Promise<void>;
   evidence(index: number): Promise<Evidence | null>;
   identifyPrintings?(scanId: string, cardId: string): Promise<Record<number, string>>;
-  review(index: number, patch: { id: string; quantity: number; excluded: boolean; printingId?: string | null }): Promise<Scan>;
+  review(index: number, patch: { id: string; quantity: number; excluded: boolean; printingId?: string | null }, scanId?: string): Promise<Scan>;
   setCardQuantity(scanId: string | null, cardId: string, quantity: number): Promise<Scan>;
   openCaptures(): Promise<void>;
   openStitched(): Promise<void>;

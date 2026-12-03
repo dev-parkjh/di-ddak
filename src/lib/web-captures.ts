@@ -5,6 +5,7 @@ export type CaptureSession = {
   complete: boolean;
   published: boolean;
   warning?: string;
+  account?: string;
 };
 
 const databaseName = 'di-ddak-usb-captures';
@@ -54,12 +55,12 @@ async function change(stores: string[], action: (tx: IDBTransaction) => void): P
 
 export const captureSession = (id: string) => readValue<CaptureSession>('sessions', id);
 
-export async function newestDraft(after: string): Promise<CaptureSession | undefined> {
+export async function newestDraft(after: string, account?: string): Promise<CaptureSession | undefined> {
   const db = await database();
   return new Promise((resolve, reject) => {
     const tx = db.transaction('sessions');
     const request = tx.objectStore('sessions').getAll();
-    tx.oncomplete = () => resolve((request.result as CaptureSession[]).filter(s => !s.published && s.createdAt > after)
+    tx.oncomplete = () => resolve((request.result as CaptureSession[]).filter(s => s.account === account && !s.published && s.createdAt > after)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]);
     tx.onabort = () => reject(tx.error);
   });
@@ -82,13 +83,13 @@ export const storeSession = (session: CaptureSession) => change(['sessions'], tx
   tx.objectStore('sessions').put(session);
 });
 
-export function keepCaptures(ids: (string | undefined)[]) {
+export function keepCaptures(ids: (string | undefined)[], account?: string) {
   return change(['sessions', 'frames'], tx => {
     const sessions = tx.objectStore('sessions');
-    const request = sessions.getAllKeys();
+    const request = sessions.getAll();
     request.onsuccess = () => {
-      for (const id of request.result) {
-        if (typeof id !== 'string' || ids.includes(id)) continue;
+      for (const { id, account: owner } of request.result as CaptureSession[]) {
+        if (owner !== account || ids.includes(id)) continue;
         sessions.delete(id);
         tx.objectStore('frames').delete(IDBKeyRange.bound([id, ''], [id, '\uffff']));
       }

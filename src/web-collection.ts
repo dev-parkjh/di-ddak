@@ -1,55 +1,12 @@
 import snapshot from '../data/decks.json';
-import { CARD_ID, canonicalCardId } from '../shared/card-data.mjs';
+import { CARD_ID } from '../shared/card-data.mjs';
 import { collection, manualCardId } from '../shared/collection.mjs';
-import { reviewedPrinting, validPrinting } from '../shared/card-printings.mjs';
-import type { Card, Item, Scan, Scanner } from './model';
-
-function object(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+import { reviewedPrinting } from '../shared/card-printings.mjs';
+import { parseScanSnapshot } from '../shared/scan-snapshot.mjs';
+import type { Card, CollectionState, Scan, Scanner } from './model';
 
 function nonnegative(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-}
-
-function invalid(): never {
-  throw new Error('디딱에서 내보낸 스캔 결과 JSON을 선택해 주세요.');
-}
-
-function readItem(value: unknown): Item {
-  if (!object(value) || !nonnegative(value.index) || value.index === 0) return invalid();
-  if (value.id != null && (typeof value.id !== 'string' || !CARD_ID.test(value.id))) return invalid();
-  if (value.quantity != null && !nonnegative(value.quantity)) return invalid();
-  const id = typeof value.id === 'string' ? value.id : undefined;
-  const quantity = nonnegative(value.quantity) ? value.quantity : null;
-  const reason = typeof value.reason === 'string' ? value.reason : '';
-  const incomplete = !id || quantity === null;
-  return {
-    index: value.index, id, quantity,
-    rarity: typeof value.rarity === 'string' ? value.rarity : undefined,
-    reason: reason || (incomplete ? '카드 정보 확인 필요' : ''),
-    analyzed: typeof value.analyzed === 'boolean' ? value.analyzed : !incomplete,
-    excluded: value.excluded === true,
-    ...(value.reviewed === true ? { reviewed: true } : {}),
-    ...(value.printingId === null || (id && validPrinting(id, value.printingId))
-      ? { printingId: value.printingId as string | null } : {}),
-    ...(typeof value.detail === 'string' && /^detail\/\d+\.png$/.test(value.detail) ? { detail: value.detail } : {}),
-    ...(typeof value.list === 'string' && /^list\/\d+\.png$/.test(value.list) ? { list: value.list } : {}),
-    ...(typeof value.x === 'number' && value.x >= 0 && value.x <= 1 ? { x: value.x } : {}),
-    ...(typeof value.y === 'number' && value.y >= 0 && value.y <= 1 ? { y: value.y } : {})
-  };
-}
-
-function readCard(value: unknown): Card {
-  if (!object(value) || typeof value.id !== 'string' || !CARD_ID.test(value.id)
-      || !nonnegative(value.quantity) || !nonnegative(value.entries)) return invalid();
-  return {
-    id: value.id, name: typeof value.name === 'string' ? value.name : '',
-    rarity: typeof value.rarity === 'string' ? value.rarity : '',
-    pack: typeof value.pack === 'string' ? value.pack : '',
-    quantity: value.quantity, entries: value.entries,
-    source: value.source === 'official' || value.source === 'ocr' ? value.source : 'import'
-  };
 }
 
 export function aggregate(scan: Pick<Scan, 'items' | 'manualQuantities'>, labels: Card[]) {
@@ -59,43 +16,22 @@ export function aggregate(scan: Pick<Scan, 'items' | 'manualQuantities'>, labels
 }
 
 export function parseWebScan(value: unknown): Scan {
-  if (!object(value) || typeof value.id !== 'string' || !value.id || typeof value.createdAt !== 'string'
-      || !Number.isFinite(Date.parse(value.createdAt)) || !Array.isArray(value.items)
-      || (value.mode !== 'device' && value.mode !== 'import' && value.mode !== 'manual') || !nonnegative(value.pages)
-      || typeof value.captureComplete !== 'boolean') return invalid();
-  if (value.cards !== undefined && !Array.isArray(value.cards)) return invalid();
-  const items = value.items.map(readItem);
-  if (new Set(items.map(item => item.index)).size !== items.length) return invalid();
-  let manualQuantities: Scan['manualQuantities'];
-  if (value.manualQuantities !== undefined) {
-    if (!object(value.manualQuantities)) return invalid();
-    manualQuantities = Object.fromEntries(Object.entries(value.manualQuantities).map(([id, quantity]) => {
-      if (!CARD_ID.test(id) || !nonnegative(quantity) || quantity > 9999) return invalid();
-      return [canonicalCardId(id), quantity];
-    }));
-  }
-  const labels = Array.isArray(value.cards) ? value.cards.map(readCard) : [];
-  const frames = Array.isArray(value.captureFrames) ? value.captureFrames.flatMap(frame => {
-    if (!object(frame) || typeof frame.file !== 'string' || !/^list\/\d+\.png$/.test(frame.file)
-        || typeof frame.offset !== 'number' || !Number.isFinite(frame.offset)) return [];
-    return [{ file: frame.file, offset: frame.offset }];
-  }) : [];
-  return {
-    id: value.id, createdAt: value.createdAt, mode: value.mode, pages: value.pages,
-    captureComplete: value.captureComplete, items, cards: aggregate({ items, manualQuantities }, labels),
-    ...(manualQuantities ? { manualQuantities } : {}),
-    ...(frames.length > 0 ? { captureFrames: frames } : {}),
-    ...(value.stitched === 'collection.png' ? { stitched: value.stitched } : {}),
-    ...(typeof value.warning === 'string' && value.warning ? { warning: value.warning } : {})
-  };
+  return parseScanSnapshot(value, snapshot.official.cards) as Scan;
 }
 
 const dbName = 'di-ddak-cardpool';
 const storeName = 'collections';
 
-type WebCollection = { scan: Scan | null; resetAt: string };
+type WebCollection = CollectionState;
+let accountKey: string | undefined;
+export const isAccountCollection = () => Boolean(accountKey);
+export const webCollectionAccount = () => accountKey;
 
-function storedCollection(change?: (previous: WebCollection) => WebCollection): Promise<WebCollection> {
+export function useWebCollection(account?: string) {
+  accountKey = account;
+}
+
+function storedCollection(change?: (previous: WebCollection) => WebCollection, key = accountKey ?? 'current'): Promise<WebCollection> {
   return new Promise((resolve, reject) => {
     const open = indexedDB.open(dbName, 1);
     open.onupgradeneeded = () => open.result.createObjectStore(storeName);
@@ -104,7 +40,7 @@ function storedCollection(change?: (previous: WebCollection) => WebCollection): 
       const database = open.result;
       const transaction = database.transaction(storeName, change ? 'readwrite' : 'readonly');
       const store = transaction.objectStore(storeName);
-      const request = store.get('current');
+      const request = store.get(key);
       let result: WebCollection = { scan: null, resetAt: '' };
       let failure: unknown;
       request.onsuccess = () => {
@@ -114,7 +50,12 @@ function storedCollection(change?: (previous: WebCollection) => WebCollection): 
           result = stored && 'resetAt' in stored ? stored : { scan: stored ?? null, resetAt: '' };
           if (change) {
             const next = change(result);
-            if (next !== result) store.put(next, 'current');
+            if (next !== result) {
+              if (next.scan !== result.scan || next.resetAt !== result.resetAt) {
+                next.version = crypto.getRandomValues(new Uint32Array(4)).join('-');
+              }
+              store.put(next, key);
+            }
             result = next;
           }
         } catch (error) {
@@ -136,11 +77,23 @@ function storedCollection(change?: (previous: WebCollection) => WebCollection): 
 
 export const readWebCollection = () => storedCollection();
 export const readWebScan = async () => (await readWebCollection()).scan;
+export const readDeviceCollection = () => storedCollection(undefined, 'current');
+export const readAccountCollection = (key: string) => storedCollection(undefined, key);
+
+export async function updateAccountCollection(key: string, expected: WebCollection, update: Partial<WebCollection>) {
+  let applied = false;
+  const saved = await storedCollection(current => {
+    if (current.cloudBase !== expected.cloudBase || (Object.hasOwn(update, 'scan') && current.version !== expected.version)) return current;
+    applied = true;
+    return { ...current, ...update };
+  }, key);
+  return applied ? saved : null;
+}
 
 export async function resetWebScan(id: string | null) {
-  await storedCollection(({ scan }) => {
-    if ((scan?.id ?? null) !== id) throw new Error('다른 탭에서 카드풀이 변경되었습니다. 새로고침한 뒤 다시 시도해 주세요.');
-    return { scan: null, resetAt: new Date().toISOString() };
+  await storedCollection(previous => {
+    if ((previous.scan?.id ?? null) !== id) throw new Error('다른 탭에서 카드풀이 변경되었습니다. 새로고침한 뒤 다시 시도해 주세요.');
+    return { ...previous, scan: null, resetAt: new Date().toISOString() };
   });
 }
 
@@ -179,13 +132,14 @@ export async function importWebScan(file: File): Promise<Scan> {
   return saveWebScan(parseWebScan(value));
 }
 
-export const reviewWebItem: Scanner['review'] = async (index, patch) => {
+export const reviewWebItem: Scanner['review'] = async (index, patch, scanId) => {
   const id = patch.id.trim().toUpperCase();
   if (!patch.excluded && (!CARD_ID.test(id) || !nonnegative(patch.quantity) || patch.quantity > 9999)) {
     throw new Error('카드 번호와 0~9,999 사이의 보유 수량을 입력해 주세요.');
   }
   const saved = await storedCollection(previous => {
     const current = previous.scan;
+    if (scanId !== undefined && current?.id !== scanId) throw new Error('스캔 결과가 변경되었습니다. 현재 결과를 확인해 주세요.');
     if (!current?.items.some(item => item.index === index)) throw new Error('저장된 카드 항목을 찾지 못했습니다.');
     const items = current.items.map(item => item.index === index ? {
       ...item, ...(patch.excluded ? {} : { id, quantity: patch.quantity, reason: '', reviewed: true,

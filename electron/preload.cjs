@@ -24,6 +24,13 @@ contextBridge.exposeInMainWorld('scanner', {
     return () => ipcRenderer.removeListener('codex-changed', listener);
   },
   initial: invoke('initial'),
+  cloudAvailable: invoke('cloud-available'),
+  cloudLogin: invoke('cloud-login'),
+  cloudCancelLogin: invoke('cloud-cancel-login'),
+  cloudUseCollection: invoke('cloud-use-collection'),
+  cloudReadCollection: invoke('cloud-read-collection'),
+  cloudChangeCollection: invoke('cloud-change-collection'),
+  openBackupWebsite: invoke('open-backup-website'),
   resetScan: invoke('reset-scan'),
   devices: invoke('devices'),
   savedCardArt: invoke('saved-card-art'),

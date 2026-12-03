@@ -22,6 +22,7 @@ jobs:
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       VITE_RELEASE_REPOSITORY: ${{ vars.RELEASE_REPOSITORY || github.repository }}
+      VITE_FIREBASE_CONFIG: ${{ vars.VITE_FIREBASE_CONFIG }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v4
