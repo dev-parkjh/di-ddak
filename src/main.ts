@@ -8,6 +8,16 @@ import './app.css';
 
 applyTheme(readTheme());
 
+// Typing in an automatically focused field shouldn't switch on navigation outlines.
+window.addEventListener('keydown', event => {
+  if (event.key === 'Tab' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    document.documentElement.setAttribute('data-keyboard-navigation', '');
+  }
+}, true);
+window.addEventListener('pointerdown', () => {
+  document.documentElement.removeAttribute('data-keyboard-navigation');
+}, true);
+
 async function start() {
   const target = document.getElementById('app')!;
   const desktopLogin = !window.scanner ? parseDesktopLogin(window.location.hash) : undefined;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { workspaceViewportBounds } from './lib/workspace-viewport';
   import { tick, untrack } from 'svelte';
   import {
     ChevronDown, Layers2, LoaderCircle, RotateCcw, Search, SlidersHorizontal, X
@@ -24,11 +25,12 @@
     filterCollection, productLabel, type CollectionCard, type CollectionFacetField, type CollectionSort, type ScanCoverage, type Scope
   } from './lib/collection-catalog';
 
-  let { collection, scan, coverage = 'complete', dropRates, onReview, layoutWidth, view = $bindable(), ready, scope, scopeCounts, scopeDocked,
+  let { collection, scan, coverage = 'complete', dropRates, onReview, onFindDecks, layoutWidth, view = $bindable(), ready, scope, scopeCounts, scopeDocked,
     scrollViewport, onScopeChange, onDockChange, catalogOnly = false, hasPending = false }: {
     collection: CollectionCard[]; scan?: Scan | null; coverage?: ScanCoverage; dropRates?: PackDropRates; onReview?: (id: string) => void;
+    onFindDecks: (id: string) => void;
     layoutWidth: number; view: CollectionView; ready: boolean; scope: Scope; scopeCounts: Record<Scope, number>;
-    scopeDocked: boolean; scrollViewport?: HTMLDivElement;
+    scopeDocked: boolean; scrollViewport?: HTMLElement;
     onScopeChange: (scope: Scope) => void; onDockChange: (docked: boolean) => void; catalogOnly?: boolean; hasPending?: boolean;
   } = $props();
 
@@ -74,6 +76,7 @@
   let explorer = $state<HTMLDivElement>();
   let stickyStart = $state<HTMLDivElement>();
   let controls = $state<HTMLDivElement>();
+  let controlsHeight = $state(0);
   let gallery = $state<HTMLUListElement>();
   let galleryWidth = $state(0);
   let visibleRange = $state.raw<{ start: number; end: number }>();
@@ -166,10 +169,9 @@
     void results;
     void showPrintings;
     untrack(() => {
-      const top = stickyStart?.getBoundingClientRect().top;
-      if (scrollViewport && top !== undefined) {
-        const viewportTop = scrollViewport.getBoundingClientRect().top;
-        if (top < viewportTop) scrollViewport.scrollBy(0, top - viewportTop);
+      if (scrollViewport && stickyStart && controls) {
+        const offset = stickyStart.getBoundingClientRect().top - controls.getBoundingClientRect().top;
+        if (offset < 0) scrollViewport.scrollBy(0, offset);
       }
       scheduleLayout();
     });
@@ -209,15 +211,15 @@
   function measureLayout() {
     frame = 0;
     if (!stickyStart || !controls || !scrollViewport) return;
-    const scrollTopEdge = scrollViewport.getBoundingClientRect().top;
+    const bounds = workspaceViewportBounds(scrollViewport);
     const toolbar = controls.getBoundingClientRect();
-    const docked = stickyStart.getBoundingClientRect().top <= scrollTopEdge + .5 && toolbar.top >= scrollTopEdge - .5;
+    const docked = stickyStart.getBoundingClientRect().top <= bounds.top + .5 && toolbar.bottom > bounds.top;
     if (!catalogOnly) onDockChange(docked);
     if (!gallery) return;
 
     const list = gallery.getBoundingClientRect();
-    const viewportTop = docked ? toolbar.bottom : scrollTopEdge;
-    const viewportBottom = scrollTopEdge + scrollViewport.clientHeight;
+    const viewportBottom = bounds.top + bounds.height;
+    const viewportTop = docked ? Math.min(toolbar.bottom, viewportBottom) : bounds.top;
     if (switchingPrintings) {
       const top = Math.max(list.top, viewportTop);
       const bottom = Math.min(list.bottom, viewportBottom);
@@ -366,10 +368,10 @@
 
   function revealGalleryCard(button: HTMLButtonElement) {
     if (!scrollViewport) return;
-    const viewportTop = scrollViewport.getBoundingClientRect().top;
-    const viewportBottom = viewportTop + scrollViewport.clientHeight;
+    const bounds = workspaceViewportBounds(scrollViewport);
+    const viewportBottom = bounds.top + bounds.height;
     const rect = button.getBoundingClientRect();
-    const top = Math.max(viewportTop, controls?.getBoundingClientRect().bottom ?? 0) + 4;
+    const top = Math.max(bounds.top, controls?.getBoundingClientRect().bottom ?? 0) + 4;
     if (rect.top < top) scrollViewport.scrollBy(0, rect.top - top);
     else if (rect.bottom > viewportBottom && rect.top > top) {
       scrollViewport.scrollBy(0, Math.min(rect.top - top, rect.bottom - viewportBottom + 4));
@@ -393,7 +395,7 @@
     {/if}
   {/if}
   <div class="sticky-start" bind:this={stickyStart} aria-hidden="true"></div>
-  <div class="explorer-controls" bind:this={controls}>
+  <div class="explorer-controls" bind:this={controls} bind:offsetHeight={controlsHeight} style:--controls-height={`${controlsHeight}px`}>
     <div class="filter-controls">
       <div class="search-tools">
         <label class="search catalog-search">
@@ -586,10 +588,10 @@
   {/if}
 </div>
 
-{#if selected}
-  <CollectionCardDetail card={selected} trigger={opened?.trigger}
+{#if scrollViewport && selected}
+  <CollectionCardDetail card={selected} trigger={opened?.trigger} allowLinkCopy={!catalogOnly}
     local={localImages[selected.id]} gameEffects={localEffects[selected.id]}
-    quantity={catalogOnly && !onReview ? undefined : quantityLabel(selected)} {scan} {onReview}
+    quantity={catalogOnly && !onReview ? undefined : quantityLabel(selected)} {scan} {onReview} {onFindDecks}
     initialPrintingId={view.printingId} onPrintingChange={(id) => view.printingId = id}
     navigation={{ previous: previousCard, next: nextCard, select: selectAdjacentCard }}
     {prepareMorphTarget} {dropRates} onClose={closeGalleryDetail} />
@@ -609,13 +611,13 @@
   .scope-note { margin: 9px var(--inset) 0; color: var(--muted); font-size: 12px; }
   .sticky-start { block-size: 0; }
   .explorer-controls {
-    position: sticky; inset-block-start: 0; z-index: 5;
+    position: sticky; z-index: 5;
+    /* Tall filters scroll with the cards until there is room below the toolbar. */
+    inset-block-start: calc(var(--workspace-block-gap) + min(0px, var(--workspace-viewport-height) - 80px - var(--controls-height)));
     display: flex; flex-direction: column;
     border-bottom: 1px solid var(--section-divider); background: var(--paper);
-    max-block-size: max(72px, calc(100dvh - var(--workspace-header-height) - 80px));
   }
   .filter-controls {
-    min-block-size: 0; overflow: auto;
     padding: 16px var(--inset) 12px;
   }
   .search-tools { display: flex; align-items: stretch; gap: 8px; margin-block-end: 12px; }

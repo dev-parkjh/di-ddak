@@ -1,22 +1,27 @@
 <script lang="ts">
   import { onDestroy, tick, untrack, type Snippet } from 'svelte';
-  import { ArrowUpRight, CircleAlert, Layers2, PackageOpen } from '@lucide/svelte';
+  import { ArrowUpRight, ChevronDown, CircleAlert, Copy, Layers2, PackageOpen, Search } from '@lucide/svelte';
   import CodexAnalysisDialog from './components/CodexAnalysisDialog.svelte';
+  import DeckDistributionChart from './components/DeckDistributionChart.svelte';
   import CodexIcon from './components/CodexIcon.svelte';
   import { GAME8_TIERS, META } from '../functions/tier-schema.mjs';
+  import { workspaceViewportBounds } from './lib/workspace-viewport';
   import TierStandings from './TierStandings.svelte';
   import CardArt from './CardArt.svelte';
   import CollectionCardDetail from './CollectionCardDetail.svelte';
   import ProductArt from './ProductArt.svelte';
   import Select from './Select.svelte';
   import { openCardDetail } from './lib/card-detail-transition';
-  import { collectionQuantityLabel, enrichDeckCard, type ScanCoverage } from './lib/collection-catalog';
+  import { collectionQuantityLabel, enrichDeckCard, type CollectionCard, type ScanCoverage } from './lib/collection-catalog';
+  import { deckFilterCards, filterDecksByCard } from './lib/deck-card-filter';
   import { localCardArt } from './lib/personal-art';
-  import type { Art, CodexAdviceStage, CodexChoice, CodexStatus, Color, DeckCard, DeckPlan, DeckView, PackDropRates, Scan } from './model';
+  import type { Art, CodexAdviceStage, CodexChoice, CodexStatus, Color, DeckCard, DeckPlan, DeckView, PackDropRates, Scan, TierStandingsSnapshot } from './model';
 
-  let { scan, coverage, codex, dropRates, scrollViewport, dockedResults = $bindable(), catalogOnly = false, tierVersion, refreshingTiers, tierMessage, onRefresh, onScan, onConnect, onReview }: {
+  let { scan, coverage, codex, collection, dropRates, scrollViewport, dockedResults = $bindable(), catalogOnly = false, tierSnapshot = $bindable(), tierVersion, refreshingTiers, tierMessage, onRefresh, onScan, onConnect, onReview, onCopyDeck, copyingDeck }: {
+    onCopyDeck: (deck: DeckPlan) => void; copyingDeck: boolean;
+    collection: CollectionCard[];
     scan: Scan | null; coverage: ScanCoverage; codex: CodexStatus; catalogOnly?: boolean; onScan?: () => void; onConnect: () => void;
-    tierVersion: number; refreshingTiers: boolean; tierMessage: string; onRefresh: () => void;
+    tierSnapshot?: TierStandingsSnapshot; tierVersion: number; refreshingTiers: boolean; tierMessage: string; onRefresh: () => void;
     dropRates?: PackDropRates; scrollViewport?: HTMLDivElement; dockedResults?: Snippet<[boolean]>; onReview?: (id: string) => void;
   } = $props();
 
@@ -35,11 +40,15 @@
   const format = new Intl.NumberFormat('ko-KR');
   let view = $state.raw<DeckView | null>(null);
   let color = $state<Color | ''>('');
+  let cardQuery = $state('');
+  let filterToolbar = $state<HTMLElement>();
+  let revealCardFilter = $state(false);
   let sort = $state<(typeof sortOptions)[number]['value']>('recommended');
   let selectedId = $state('');
   let tab = $state<'missing' | 'all' | 'sources'>('missing');
   let error = $state('');
   let loading = $state(true);
+  let loadedTierVersion = $state(untrack(() => tierSnapshot?.version));
   let activeAnalysis = $state.raw<{ id: string; key: string; decks: DeckPlan[] }>();
   let stage = $state<CodexAdviceStage>();
   let stopping = $state(false);
@@ -49,9 +58,11 @@
   let artwork = $state.raw<Record<string, Art>>({});
   let activeCard = $state.raw<{ card: DeckCard; trigger: HTMLButtonElement }>();
   let resultsAnchor = $state<HTMLDivElement>();
-  let deckLayout = $state<HTMLDivElement>();
   let detailPanel = $state<HTMLElement>();
-  let listHeight = $state<number>();
+  const chartId = $props.id();
+  const cardListId = chartId + '-cards';
+  let chartMetric = $state<'level' | 'cost'>('cost');
+  let chartExpanded = $state(false);
   let detailHeaderHeight = $state(0);
   let request = 0;
 
@@ -65,7 +76,10 @@
   });
   const advice = $derived(view?.codexAnalysis?.recommendations ?? []);
   const adviceNotes = $derived(new Map(advice.map(({ deckId, note }) => [deckId, note])));
-  const shownDecks = $derived(codexOnly && advice.length ? ordered.filter((deck) => adviceNotes.has(deck.id)) : ordered);
+  const filterCards = $derived(deckFilterCards(collection, view?.decks ?? []));
+  const filterCardName = $derived(filterCards.get(cardQuery.trim().toUpperCase())?.name);
+  const matchingDecks = $derived(filterDecksByCard(ordered, filterCards, cardQuery));
+  const shownDecks = $derived(codexOnly && advice.length ? matchingDecks.filter((deck) => adviceNotes.has(deck.id)) : matchingDecks);
   const selected = $derived(shownDecks.find((deck) => deck.id === selectedId) ?? shownDecks[0]);
   const note = $derived(selected && adviceNotes.get(selected.id));
   const cardDetail = $derived(activeCard && enrichDeckCard(activeCard.card, scan?.cards ?? [], coverage, scan?.manualQuantities));
@@ -81,16 +95,13 @@
   let measuring = $state.raw<Detail>();
   let probe = $state<HTMLElement>();
 
-  function deckViewportBounds(viewport: HTMLElement) {
-    const style = getComputedStyle(viewport);
-    const topInset = parseFloat(style.scrollPaddingBlockStart) || 0;
-    const bottomInset = parseFloat(style.scrollPaddingBlockEnd) || 0;
-    return {
-      topInset, bottomInset,
-      top: viewport.getBoundingClientRect().top + topInset,
-      height: viewport.clientHeight - topInset - bottomInset
-    };
-  }
+  $effect(() => {
+    if (revealCardFilter && scrollViewport && !loading && filterToolbar) {
+      revealCardFilter = false;
+      filterToolbar.focus({ preventScroll: true });
+      filterToolbar.scrollIntoView({ block: 'start' });
+    }
+  });
 
   $effect.pre(() => {
     const next = requestedDetail;
@@ -115,7 +126,7 @@
       }
 
       // Measure at the live panel width while the previous result still holds the scroll range.
-      const bounds = deckViewportBounds(viewport);
+      const bounds = workspaceViewportBounds(viewport);
       const offset = panel.getBoundingClientRect().top - bounds.top;
       measuring = next;
       const panelTop = Math.max(0, start + offset);
@@ -178,7 +189,7 @@
       return;
     }
 
-    const { topInset, bottomInset } = deckViewportBounds(viewport);
+    const { topInset, bottomInset } = workspaceViewportBounds(viewport);
     const observer = new IntersectionObserver(([entry]) => {
       if (resultsAnchor !== anchor || scrollViewport !== viewport || !entry.rootBounds) return;
       const docked = !entry.isIntersecting && entry.boundingClientRect.bottom <= entry.rootBounds.top;
@@ -198,44 +209,22 @@
     return () => observer.disconnect();
   });
 
-  $effect(() => {
-    const viewport = scrollViewport;
-    const layout = deckLayout;
-    if (!viewport || !layout) return;
-    let frame = 0;
-    function measure() {
-      frame = 0;
-      const { top, height } = deckViewportBounds(viewport!);
-      const offset = Math.max(0, layout!.getBoundingClientRect().top - top);
-      listHeight = Math.max(0, height - offset);
-    }
-    function schedule() {
-      if (!frame) frame = requestAnimationFrame(measure);
-    }
-    measure();
-    const observer = new ResizeObserver(schedule);
-    observer.observe(viewport);
-    observer.observe(layout.parentElement!);
-    viewport.addEventListener('scroll', schedule, { passive: true });
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      viewport.removeEventListener('scroll', schedule);
-    };
-  });
-
   function explain(value: unknown) {
     error = String(value instanceof Error ? value.message : value)
       .replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
   }
 
-  async function read(nextColor: Color | '', nextScan = scan) {
+  async function read(nextColor: Color | '', nextScan: Scan | null, nextTierVersion: number) {
     const sequence = ++request;
     loading = true;
     error = '';
     try {
       const next = await api.decks(nextColor);
       if (sequence !== request || nextScan !== scan) return;
+      if (tierSnapshot?.version !== nextTierVersion && nextTierVersion === tierVersion) {
+        const { standings, checkedSources, savedReportDates, fetchedAt, publicTierAt } = next;
+        tierSnapshot = { version: nextTierVersion, standings, checkedSources, savedReportDates, fetchedAt, publicTierAt };
+      }
       const previousAnalysis = view?.codexAnalysis;
       if (next.codexAnalysis?.key !== previousAnalysis?.key) codexOnly = false;
       if (!activeAnalysis && analysisKey && analysisKey !== next.codexAnalysis?.key) analysisKey = '';
@@ -249,26 +238,43 @@
         explain(value);
       }
     } finally {
-      if (sequence === request) loading = false;
+      if (sequence === request) {
+        loadedTierVersion = nextTierVersion;
+        loading = false;
+      }
     }
   }
 
   $effect(() => {
     // Observe corrected scans as well as newly created ones.
-    tierVersion;
-    void read(color, scan);
+    void read(color, scan, tierVersion);
   });
 
   $effect(() => api.onCodexAdviceProgress?.((progress) => {
     if (progress.requestId === activeAnalysis?.id) stage = progress.stage;
   }));
 
+  export function findCard(id: string) {
+    if (!analyzing) color = '';
+    codexOnly = false;
+    cardQuery = id;
+    selectedId = '';
+    tab = 'all';
+    revealCardFilter = true;
+  }
+
   function selectColor(next: Color | '') {
     if (color === next) return;
     codexOnly = false;
     selectedId = '';
-    tab = 'missing';
+    tab = cardQuery.trim() ? 'all' : 'missing';
     color = next;
+  }
+
+  function selectDeck(id: string) {
+    if (!matchingDecks.some(deck => deck.id === id)) cardQuery = '';
+    selectedId = id;
+    tab = cardQuery.trim() ? 'all' : 'missing';
   }
 
   function openAnalysis() {
@@ -363,44 +369,59 @@
 
 {#snippet detailContents({ selected, tab: detailTab, lines, note }: Detail, preview = false)}
   <div class="deck-detail-header" bind:offsetHeight={null, height => { if (!preview && height != null) detailHeaderHeight = height; }}>
-    <div class="deck-overview">
+    <div class="deck-overview" class:catalog-only={catalogOnly}>
       {@render cardPreview(selected.hero, preview)}
+      <h2>{selected.name}</h2>
+      <button type="button" class="button outline copy-personal" disabled={copyingDeck || preview}
+        onclick={() => onCopyDeck(selected)}><Copy size={13} /> 내 덱으로 복사</button>
       <div class="deck-overview-text">
-        <h2>{selected.name}</h2>
         <div class="deck-meta">
           {@render rankBadges(selected)}
           {#if selected.style}<small>{selected.style}</small>{/if}
         </div>
-        {#if catalogOnly}
-          <p>메인 {lines.reduce((count, line) => count + (line.egg ? 0 : line.need), 0)}장 · 디지타마 {selected.eggs}장</p>
-        {:else}
-          <p>메인 {50 - selected.mainMissing}/50장 · 디지타마 {selected.eggs - selected.missingEggs}/{selected.eggs}장</p>
-        {/if}
-        {#if selected.game8Tier !== undefined}
-          <div class="tier-comparison">
-            <button class="text-button" onclick={() => open(META)}>
-              Digimon Lines · {selected.linesTier === null ? '대응 티어 미확인' : `Tier ${selected.linesTier ?? selected.tier}`} <ArrowUpRight size={12} />
+        <div class="deck-breakdown">
+          <div class="deck-card-count">
+            {#if catalogOnly}
+              <p>메인 {lines.reduce((count, line) => count + (line.egg ? 0 : line.need), 0)}장 · 디지타마 {selected.eggs}장</p>
+            {:else}
+              <p>메인 {50 - selected.mainMissing}/50장 · 디지타마 {selected.eggs - selected.missingEggs}/{selected.eggs}장</p>
+            {/if}
+            <button type="button" class="text-button deck-chart-toggle" aria-expanded={chartExpanded}
+              aria-controls={chartId + (preview ? '-probe' : '-chart')} onclick={() => chartExpanded = !chartExpanded}>
+              {chartMetric === 'level' ? 'Level' : 'Cost'} 분포 <ChevronDown size={12} />
             </button>
-            <button class="text-button" onclick={() => open(GAME8_TIERS)}>
-              Game8 · {selected.game8Tier ? `Tier ${selected.game8Tier}` : '대응 티어 미확인'} <ArrowUpRight size={12} />
-            </button>
-            {#if selected.linesTier !== null && selected.game8Tier && (selected.linesTier ?? selected.tier) !== selected.game8Tier}<small>티어 평가 다름</small>{/if}
           </div>
-          {#if selected.tierUrl}<p>같은 계열의 덱을 기준으로 한 티어입니다.</p>{/if}
-        {/if}
-        <div class="deck-references">
-          <button class="text-button" onclick={() => open(selected.url)}>
-            {selected.masterUrl === selected.url ? '마스터 도달 기록' : 'Digimon Lines 구성표'} <ArrowUpRight size={13} />
-          </button>
-          {#if selected.masterSample}
-            <button class="text-button" onclick={() => open(selected.masterSample!.url)}>
-              Card Nexus 마스터 덱 · 메인 {selected.masterSample.overlap}/50장 일치 <ArrowUpRight size={13} />
-            </button>
-          {/if}
-          {#if selected.masterUrl && selected.masterUrl !== selected.url && !selected.masterSample}
-            <button class="text-button" onclick={() => open(selected.masterUrl!)}>마스터 도달 기록 <ArrowUpRight size={13} /></button>
-          {/if}
-          {#if selected.guide}<button class="text-button" onclick={() => open(selected.guide!)}>Game8 구성표{selected.recipeCheck === 'match' ? ' · 매수 일치' : selected.recipeCheck === 'different' ? ' · 구성 차이' : ' · 대조 미확인'} <ArrowUpRight size={13} /></button>{/if}
+          <div class="deck-chart" class:expanded={chartExpanded} id={chartId + (preview ? '-probe' : '-chart')}>
+            <DeckDistributionChart deck={selected} bind:metric={chartMetric} />
+          </div>
+          <div class="deck-source-links">
+            {#if selected.game8Tier !== undefined}
+              <div class="tier-comparison">
+                <button class="text-button" onclick={() => open(META)}>
+                  Digimon Lines · {selected.linesTier === null ? '대응 티어 미확인' : `Tier ${selected.linesTier ?? selected.tier}`} <ArrowUpRight size={12} />
+                </button>
+                <button class="text-button" onclick={() => open(GAME8_TIERS)}>
+                  Game8 · {selected.game8Tier ? `Tier ${selected.game8Tier}` : '대응 티어 미확인'} <ArrowUpRight size={12} />
+                </button>
+                {#if selected.linesTier !== null && selected.game8Tier && (selected.linesTier ?? selected.tier) !== selected.game8Tier}<small>티어 평가 다름</small>{/if}
+              </div>
+              {#if selected.tierUrl}<p>같은 계열의 덱을 기준으로 한 티어입니다.</p>{/if}
+            {/if}
+            <div class="deck-references">
+              <button class="text-button" onclick={() => open(selected.url)}>
+                {selected.masterUrl === selected.url ? '마스터 도달 기록' : 'Digimon Lines 구성표'} <ArrowUpRight size={13} />
+              </button>
+              {#if selected.masterSample}
+                <button class="text-button" onclick={() => open(selected.masterSample!.url)}>
+                  Card Nexus 마스터 덱 · 메인 {selected.masterSample.overlap}/50장 일치 <ArrowUpRight size={13} />
+                </button>
+              {/if}
+              {#if selected.masterUrl && selected.masterUrl !== selected.url && !selected.masterSample}
+                <button class="text-button" onclick={() => open(selected.masterUrl!)}>마스터 도달 기록 <ArrowUpRight size={13} /></button>
+              {/if}
+              {#if selected.guide}<button class="text-button" onclick={() => open(selected.guide!)}>Game8 구성표{selected.recipeCheck === 'match' ? ' · 매수 일치' : selected.recipeCheck === 'different' ? ' · 구성 차이' : ' · 대조 미확인'} <ArrowUpRight size={13} /></button>{/if}
+            </div>
+          </div>
         </div>
       </div>
       {#if !catalogOnly}
@@ -521,18 +542,35 @@
 
 {#snippet analysisResultsButton(header: boolean)}
   <button type="button" id={header ? 'deck-results-header' : 'deck-results-inline'}
-    class:workspace-link={header} class:button={!header} class:outline={!header} aria-haspopup="dialog" onclick={openAnalysis}><CodexIcon size={16} /> 분석 결과 보기</button>
+    class:workspace-link={header} class:button={!header} class:outline={!header} aria-haspopup="dialog" disabled={loading} onclick={openAnalysis}><CodexIcon size={16} /> 분석 결과 보기</button>
 {/snippet}
 
 <div class="deck-workspace">
-  <TierStandings rows={view?.standings ?? []} checked={view?.checkedSources ?? []}
-    savedReportDates={view?.savedReportDates ?? {}} openSource={open}
-    fetchedAt={view?.fetchedAt} publicTierAt={view?.publicTierAt} {onRefresh}
-    {refreshingTiers} refreshDisabled={analyzing} {tierMessage} />
+  <TierStandings rows={tierSnapshot?.standings ?? []} checked={tierSnapshot?.checkedSources ?? []}
+    savedReportDates={tierSnapshot?.savedReportDates ?? {}} openSource={open}
+    fetchedAt={tierSnapshot?.fetchedAt} publicTierAt={tierSnapshot?.publicTierAt} {onRefresh}
+    loading={refreshingTiers || loadedTierVersion !== tierVersion} refreshDisabled={analyzing} {tierMessage} />
   {#if view?.recipeFetchedAt && view.recipeFetchedAt !== view.fetchedAt}
     <p class="notice warning">덱 구성표는 {new Date(view.recipeFetchedAt).toLocaleDateString('ko-KR')}에 확인한 자료입니다.</p>
   {/if}
-  <section class="panel deck-toolbar" aria-label="덱 추천 필터와 도구">
+  <section class="panel deck-toolbar" aria-label="덱 추천 필터와 도구" tabindex="-1" bind:this={filterToolbar}>
+    <div class="deck-card-filter">
+      <label for={cardListId + '-input'}>포함 카드</label>
+      <div class="search">
+        <Search size={16} aria-hidden="true" />
+        <input id={cardListId + '-input'} type="search" placeholder="카드 이름 또는 번호 검색"
+          list={cardListId} bind:value={cardQuery} />
+      </div>
+      <datalist id={cardListId}>
+        {#each filterCards.values() as card (card.id)}
+          <option value={card.id}>{card.name}</option>
+        {/each}
+      </datalist>
+      {#if cardQuery.trim()}
+        {#if filterCardName}<span>{filterCardName}</span>{/if}
+        <button type="button" class="text-button" onclick={() => cardQuery = ''}>카드 필터 해제</button>
+      {/if}
+    </div>
     <div class="deck-filter">
       <div class="color-options" role="group" aria-label="덱 색상">
         {#each colors as option (option.id)}
@@ -549,7 +587,7 @@
             <Select class="deck-sort" label="덱 정렬" options={sortOptions} bind:value={sort} />
           {/if}
           {#if canManageDecks}
-            {#if !analyzing && advice.length && !loading}
+            {#if !analyzing && advice.length}
               <div class="deck-results-anchor" bind:this={resultsAnchor} inert={Boolean(dockedResults)}>
                 {@render analysisResultsButton(false)}
               </div>
@@ -581,13 +619,17 @@
       {#if !loading}<p>카드풀에서 수량을 직접 입력하거나 카드 목록을 스캔하세요.</p>{/if}
       {#if !loading && onScan}<button class="button primary" onclick={onScan}>카드 스캔으로 이동</button>{/if}
     </section>
-  {:else if !selected || loading}
+  {:else if !selected}
     <section class="panel deck-empty">
       <span class="empty-icon"><Layers2 size={23} aria-hidden="true" /></span>
-      <h2>{loading ? (catalogOnly ? '덱 자료를 불러오는 중' : '덱을 비교하는 중') : '이 색상의 덱 자료가 없습니다'}</h2>
+      <h2>{loading ? (catalogOnly ? '덱 자료를 불러오는 중' : '덱을 비교하는 중')
+        : cardQuery.trim() ? '현재 조건에서 이 카드를 포함한 덱이 없습니다' : '이 색상의 덱 자료가 없습니다'}</h2>
+      {#if !loading && codexOnly && advice.length}
+        <button class="button outline" onclick={() => codexOnly = false}>Codex 추천 필터 해제</button>
+      {/if}
     </section>
   {:else}
-    <div class="deck-layout" bind:this={deckLayout} style:--deck-list-height={listHeight === undefined ? undefined : `${listHeight}px`}>
+    <div class="deck-layout" aria-busy={loading} inert={loading}>
       <section class="panel deck-list" aria-label="추천 덱 목록">
         <div class="deck-list-title">
           <div class="deck-list-heading">
@@ -606,7 +648,7 @@
             <div class="deck-choice-row" class:chosen={selected.id === deck.id}>
               {@render cardPreview(deck.hero)}
               <button type="button" class="deck-choice" aria-pressed={selected.id === deck.id}
-                onclick={() => { selectedId = deck.id; tab = 'missing'; }}>
+                onclick={() => selectDeck(deck.id)}>
                 <span class="deck-choice-text">
                   <strong>{deck.name}</strong>
                   <span class="deck-meta">
@@ -635,14 +677,14 @@
   {/if}
 </div>
 
-{#if (analysisKey || activeAnalysis) && api.codexModels}
+{#if scrollViewport && (analysisKey || activeAnalysis) && api.codexModels}
   <CodexAnalysisDialog loadModels={api.codexModels} visible={!!analysisKey} {preferredChoice} {analyzing} {stage} {stopping}
     scope={color ? colors.find(option => option.id === color)!.name : '전체 색상'} decks={activeAnalysis?.decks ?? view?.decks ?? []}
     recommendations={advice} {error} onConfirm={analyze} onStop={stop} onClose={() => analysisKey = ''}
-    onSelect={(id) => { selectedId = id; tab = 'missing'; }} />
+    onSelect={selectDeck} />
 {/if}
 
-{#if cardDetail}
+{#if scrollViewport && cardDetail}
   {@const local = artwork[cardDetail.id]}
   <CollectionCardDetail card={cardDetail} trigger={activeCard?.trigger}
     {local} {scan} {dropRates} {onReview}

@@ -128,7 +128,8 @@
   h3 { margin: 0 0 2px; font-size: 12px; font-weight: 700; line-height: 1.5; }
   ul { margin: 0; padding: 0; list-style: none; }
   li a { display: flex; align-items: center; gap: 7px; min-height: 34px; margin-inline: -5px; padding-inline: 5px; color: var(--ink); border-radius: 4px; text-decoration: none; }
-  li a:hover, li a:focus-visible { color: var(--accent); background: var(--wash); }
+  li a:hover,
+  :global(:root[data-keyboard-navigation]) li a:focus-visible { color: var(--accent); background: var(--wash); }
   li small { margin-left: auto; color: var(--muted); font-size: 11px; }
   .match, .release, .retry { color: var(--accent); font-weight: 600; }
   .match { font-size: 11px; }

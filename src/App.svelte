@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { onMount, tick, type Snippet } from 'svelte';
+  import { flushSync, onMount, tick, type Snippet } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import {
-    Camera, Check, ChevronRight, CircleAlert, CirclePlay, CircleQuestionMark, ClipboardCheck, GalleryHorizontalEnd,
-    Layers2, ListChecks, Maximize2, Minimize2, Moon, PanelLeft, Plug, RefreshCw, ScanLine, Smartphone, Sun, Trash2, TriangleAlert, X
+    Camera, Check, ChevronDown, ChevronRight, CircleAlert, CirclePlay, CircleQuestionMark, ClipboardCheck, GalleryHorizontalEnd,
+    Layers2, LibraryBig, ListChecks, Maximize2, Minimize2, Moon, PanelLeft, Plug, RefreshCw, ScanLine, Smartphone, Sun, Trash2, TriangleAlert, X
   } from '@lucide/svelte';
   import CodexIcon from './components/CodexIcon.svelte';
   import CodexScanDialog from './components/CodexScanDialog.svelte';
@@ -11,6 +11,8 @@
   import CollectionExplorer from './CollectionExplorer.svelte';
   import CollectionScope from './CollectionScope.svelte';
   import DeckWorkspace from './DeckWorkspace.svelte';
+  import PersonalDecks from './PersonalDecks.svelte';
+  import { copyRecommendedDeck } from './lib/personal-decks';
   import DesktopDownload from './DesktopDownload.svelte';
   import Select from './Select.svelte';
   import WorkspaceHeader from './WorkspaceHeader.svelte';
@@ -20,10 +22,11 @@
   import { MOSAIC_LAYOUT_VERSION } from '../shared/grid-vision.mjs';
   import { enrichCollection, type ScanCoverage, type Scope } from './lib/collection-catalog';
   import { collectionViewUrl, emptyCollectionView, readCollectionView } from './lib/collection-url';
+  import { fetchPublicTiers } from './lib/public-tiers';
   import { trackScrollbarActivity } from './lib/scrollbars';
   import { readTheme, setTheme } from './lib/theme';
   import type { BackupView, createCloudBackup } from './lib/cloud-backup';
-  import type { Catalog, CodexChoice, CodexStatus, Device, Evidence, Item, Progress, Scan } from './model';
+  import type { Catalog, CodexChoice, CodexStatus, DeckPlan, Device, Evidence, Item, Progress, Scan, TierStandingsSnapshot } from './model';
 
   let { mobileBrowser }: { mobileBrowser: boolean } = $props();
 
@@ -35,15 +38,28 @@
   const usb = api.webUsb;
   const canUseDevice = desktop || localWeb || Boolean(usb?.supported);
   const sidebarPreference = 'di-ddak-collection-sidebar-collapsed';
+  const scanSectionPreferences = {
+    instructions: 'di-ddak-scan-instructions-collapsed',
+    options: 'di-ddak-scan-options-collapsed'
+  };
 
-  let page = $state<'collection' | 'decks'>('collection');
-  let animatePageChange = $state(false);
+  type WorkspacePage = 'collection' | 'decks' | 'personal';
+  let page = $state<WorkspacePage>('collection');
+  let visitedPages = $state<WorkspacePage[]>(['collection']);
+  const pageScrollTop: Record<WorkspacePage, number> = { collection: 0, decks: 0, personal: 0 };
+  let deckWorkspace = $state<DeckWorkspace>();
+  let copiedDeckId = $state('');
+  let copyingDeck = $state(false);
   let workspaceExpanded = $state(false);
   let widthTooltipDismissed = $state(false);
   let theme = $state(readTheme());
   const systemDark = new MediaQuery('(prefers-color-scheme: dark)');
   const darkMode = $derived(theme === null ? systemDark.current : theme === 'dark');
-  let sidebarCollapsed = $state(readSidebarCollapsed());
+  let sidebarCollapsed = $state(readCollapsed(sidebarPreference));
+  let scanSectionCollapsed = $state({
+    instructions: readCollapsed(scanSectionPreferences.instructions),
+    options: readCollapsed(scanSectionPreferences.options)
+  });
   const workspaceWidthHint = $derived(workspaceExpanded ? '축소' : '확대');
   let galleryLayoutWidth = $state(0);
   let headerHeight = $state(52);
@@ -67,6 +83,7 @@
   let cloudSignedIn = $state(false);
   let refreshingTiers = $state(false);
   let tierVersion = $state(0);
+  let tierSnapshot = $state.raw<TierStandingsSnapshot>();
   let tierMessage = $state('');
   let cloudDesktop = $state<boolean>();
   let devices: Device[] = $state([]);
@@ -136,7 +153,8 @@
   const hasScanData = $derived(Boolean(result || savedDraft));
   const collectionTitle = $derived(catalogOnly ? '전체 카드' : '카드풀');
   const decksTitle = $derived(catalogOnly ? '티어 덱 추천' : '덱 추천');
-  const pageTitle = $derived(page === 'collection' ? collectionTitle : decksTitle);
+  const pageTitle = $derived(page === 'personal' ? '나의 덱' : page === 'collection' ? collectionTitle : decksTitle);
+  const showScanSidebar = $derived(!catalogOnly);
   const cards = $derived(result?.cards ?? []);
   const total = $derived(cards.reduce((sum, card) => sum + card.quantity, 0));
   const pending = $derived((result?.items ?? []).filter((item) =>
@@ -159,6 +177,7 @@
     const scanId = galleryScanId;
     if (previousScanId !== undefined && scanId !== previousScanId) {
       collectionView = emptyCollectionView();
+      pageScrollTop.collection = 0;
       scopeDocked = false;
     }
     previousScanId = scanId;
@@ -175,7 +194,7 @@
   $effect(() => {
     if (!collectionReady) return;
     const href = window.location.href;
-    const url = collectionViewUrl(href, collectionView);
+    const url = collectionViewUrl(href, page === 'collection' ? collectionView : emptyCollectionView());
     if (url.href !== href) window.history.replaceState(window.history.state, '', url);
   });
 
@@ -209,21 +228,31 @@
     toast = { message: message(value), kind: 'warning' };
   }
 
-  function readSidebarCollapsed() {
+  function readCollapsed(preference: string) {
     try {
-      return window.localStorage.getItem(sidebarPreference) === 'true';
+      return window.localStorage.getItem(preference) === 'true';
     } catch {
       return false;
     }
   }
 
-  function setSidebarCollapsed(collapsed: boolean) {
-    sidebarCollapsed = collapsed;
+  function saveCollapsed(preference: string, collapsed: boolean) {
     try {
-      window.localStorage.setItem(sidebarPreference, String(collapsed));
+      window.localStorage.setItem(preference, String(collapsed));
     } catch {
       // The panel remains usable when storage is unavailable.
     }
+  }
+
+  function setSidebarCollapsed(collapsed: boolean) {
+    sidebarCollapsed = collapsed;
+    saveCollapsed(sidebarPreference, collapsed);
+  }
+
+  function updateScanSection(section: keyof typeof scanSectionPreferences, open: boolean) {
+    if (scanSectionCollapsed[section] === !open) return;
+    scanSectionCollapsed[section] = !open;
+    saveCollapsed(scanSectionPreferences[section], !open);
   }
 
   async function showScanControls() {
@@ -298,20 +327,16 @@
   async function requestTiers(refresh: boolean) {
     if (refresh && refreshingTiers) return;
     const request = ++tierRequest;
-    if (refresh) { refreshingTiers = true; tierMessage = ''; }
+    refreshingTiers = true;
+    if (refresh) tierMessage = '';
     try {
       if (!api.usePublicTier) throw new Error('공용 티어덱을 사용하려면 PC 앱을 업데이트해 주세요.');
       const url = import.meta.env.VITE_TIER_API_URL;
       if (!url) throw new Error('이 배포에 공용 티어덱 서버가 설정되지 않았습니다.');
-      const response = await fetch(url, { method: refresh ? 'POST' : 'GET', credentials: 'omit', cache: 'no-store',
-        signal: AbortSignal.timeout(refresh ? 65000 : 10000) });
+      const response = await fetchPublicTiers(url, refresh);
       if (request !== tierRequest) return;
-      if (response.status === 204) {
-        tierMessage = '아직 공용 자료가 없습니다. 티어덱 갱신을 눌러 첫 자료를 받아 주세요.';
-        return;
-      }
-      if (!response.ok) throw new Error(response.status === 503
-        ? '자료를 수집하지 못했습니다. 잠시 후 다시 시도해 주세요.' : '공용 서버에 연결할 수 없습니다.');
+      if (response.status === 204 || response.status === 503) throw new Error('티어 자료를 수집하지 못해 기존 자료를 표시합니다.');
+      if (!response.ok) throw new Error('공용 서버에 연결할 수 없습니다.');
       const payload = await response.text();
       if (request !== tierRequest) return;
       if (await api.usePublicTier(payload)) tierVersion++;
@@ -324,7 +349,7 @@
     } catch (error) {
       if (request === tierRequest) tierMessage = message(error);
     } finally {
-      if (refresh) refreshingTiers = false;
+      if (request === tierRequest) refreshingTiers = false;
     }
   }
 
@@ -402,16 +427,39 @@
     if (accountOpen && codex.status !== 'waiting') void accountAction('status');
   }
 
-  function changePage(next: typeof page) {
+  async function copyToPersonal(plan: DeckPlan) {
+    if (copyingDeck) return;
+    copyingDeck = true;
+    try {
+      const id = await copyRecommendedDeck(plan);
+      if (page === 'decks') {
+        copiedDeckId = id;
+        pageScrollTop.personal = 0;
+        changePage('personal');
+      }
+    } catch (error) {
+      report(error);
+    } finally {
+      copyingDeck = false;
+    }
+  }
+
+  function changePage(next: WorkspacePage) {
     if (page !== next) {
-      collectionView = emptyCollectionView();
-      scopeDocked = false;
-      dockedDeckResults = undefined;
-      animatePageChange = true;
-      page = next;
-      scrollViewport?.scrollTo({ top: 0 });
+      pageScrollTop[page] = scrollViewport?.scrollTop ?? 0;
+      flushSync(() => {
+        if (!visitedPages.includes(next)) visitedPages.push(next);
+        page = next;
+      });
+      if (scrollViewport) scrollViewport.scrollTop = pageScrollTop[next];
     }
     if (next === 'decks' && desktop && codex.status === 'unknown') void accountAction('status');
+  }
+
+  function findDecksForCard(id: string) {
+    pageScrollTop.decks = 0;
+    changePage('decks');
+    deckWorkspace?.findCard(id);
   }
 
   function changeScope(next: Scope) {
@@ -730,13 +778,13 @@
   }
 }} />
 
-<div class="workspace-shell" class:collection-panel-open={!catalogOnly && !sidebarCollapsed} class:deck-page={page === 'decks'}
+<div class="workspace-shell" class:collection-panel-open={showScanSidebar && !sidebarCollapsed}
   style:--workspace-header-height={`${headerHeight}px`}>
 <header class="topbar" class:mac-titlebar={api.platform === 'darwin'} class:overlay-titlebar={desktop && api.platform !== 'darwin'}
   bind:offsetHeight={headerHeight}>
   <div class="topbar-inner">
     <div class="topbar-start">
-      {#if !catalogOnly}
+      {#if showScanSidebar}
         <button type="button" class="icon-button sidebar-toggle" aria-label={sidebarToggleLabel} title={sidebarToggleLabel}
           aria-expanded={!sidebarCollapsed} aria-controls="scan-summary scan-sidebar"
           onclick={() => setSidebarCollapsed(!sidebarCollapsed)}>
@@ -754,12 +802,15 @@
         <ListChecks size={15} aria-hidden="true" />
         {decksTitle}
       </button>
+      <button type="button" class="workspace-link" aria-current={page === 'personal' ? 'page' : undefined} onclick={() => changePage('personal')}>
+        <LibraryBig size={15} aria-hidden="true" /> 나의 덱
+      </button>
       {#if page === 'collection' && !catalogOnly}
         <div class="header-dock" class:docked={scopeDocked} inert={!scopeDocked}>
           <span class="header-scope-divider" aria-hidden="true">|</span>
           <CollectionScope {scope} counts={scopeCounts} hasHoldings={coverage !== 'none'} onChange={changeScope} header />
         </div>
-      {:else if dockedDeckResults}
+      {:else if page === 'decks' && dockedDeckResults}
         <div class="header-dock docked">
           <span class="header-scope-divider" aria-hidden="true">|</span>
           {@render dockedDeckResults(true)}
@@ -829,10 +880,8 @@
 <div class="workspace-scroll workspace-compact-scroll" bind:this={compactScrollViewport}>
 <main class="workspace-body" aria-label={pageTitle}>
   <div class="layout" class:workspace-expanded={workspaceExpanded}>
-    {#if page === 'collection'}
-      <div class="gallery-width-reference" aria-hidden="true" bind:clientWidth={galleryLayoutWidth}></div>
-    {/if}
-    {#if !catalogOnly}
+    <div class="gallery-width-reference" aria-hidden="true" bind:clientWidth={galleryLayoutWidth}></div>
+    {#if showScanSidebar}
     <div class="collection-sidebar-column" class:sidebar-collapsed={sidebarCollapsed}>
       <div class="collection-sidebar-scroll">
         <div class="collection-panel-slot scan-summary-slot" inert={sidebarCollapsed}>
@@ -932,54 +981,64 @@
                     <p class="device-hint"><Plug size={14} /> {device?.status === 'unauthorized' ? '기기에서 USB 디버깅을 허용하세요.' : 'USB 디버깅이 켜진 기기를 연결하세요.'}</p>
                   {/if}
                   {#if !usbEmpty}
-                    <section class="instructions" aria-labelledby="scan-instructions-title">
-                      <h3 class="scan-group-label" id="scan-instructions-title">사용 방법</h3>
-                      <ol role="list">
-                        <li>
-                          <div class="launch-step">
-                            {launching ? '앱 실행 중' : '앱 실행'}
-                            <button type="button" class="step-play" aria-label="알리시온 실행" title="알리시온 실행"
-                              onclick={launch} disabled={!ready || busy || launching}>
-                              <CirclePlay size={16} aria-hidden="true" />
-                            </button>
-                          </div>
-                        </li>
-                        <li>
-                          카드 목록으로 이동
-                          <div class="scan-menu-path">
-                            <span>카드</span>
-                            <ChevronRight size={12} aria-hidden="true" />
-                            <span>카드 목록</span>
-                          </div>
-                        </li>
-                        <li>스캔 시작</li>
-                      </ol>
-                      <p class="notice warning scan-caution">
-                        <TriangleAlert size={13} aria-hidden="true" />
-                        <span>끝날 때까지 스마트폰 조작을 잠시 멈춰주세요.</span>
-                      </p>
-                    </section>
+                    <details class="scan-section instructions" open={!scanSectionCollapsed.instructions}
+                      ontoggle={(event) => updateScanSection('instructions', event.currentTarget.open)}>
+                      <summary class="scan-group-label scan-section-toggle">
+                        사용 방법 <ChevronDown size={12} aria-hidden="true" />
+                      </summary>
+                      <div class="scan-section-body">
+                        <ol role="list">
+                          <li>
+                            <div class="launch-step">
+                              {launching ? '앱 실행 중' : '앱 실행'}
+                              <button type="button" class="step-play" aria-label="알리시온 실행" title="알리시온 실행"
+                                onclick={launch} disabled={!ready || busy || launching}>
+                                <CirclePlay size={16} aria-hidden="true" />
+                              </button>
+                            </div>
+                          </li>
+                          <li>
+                            카드 목록으로 이동
+                            <div class="scan-menu-path">
+                              <span>카드</span>
+                              <ChevronRight size={12} aria-hidden="true" />
+                              <span>카드 목록</span>
+                            </div>
+                          </li>
+                          <li>스캔 시작</li>
+                        </ol>
+                        <p class="notice warning scan-caution">
+                          <TriangleAlert size={13} aria-hidden="true" />
+                          <span>끝날 때까지 스마트폰 조작을 잠시 멈춰주세요.</span>
+                        </p>
+                      </div>
+                    </details>
                   {/if}
 
                   {#if !busy && !usbEmpty}
                     {#if !usb || codexScanning}
-                      <fieldset class="scan-options">
-                        <legend class="scan-group-label">분석 옵션</legend>
-                        {#if !usb}
-                          <label class="scan-option">
-                            <ScanLine size={15} aria-hidden="true" />
-                            카드 상세 화면 활용
-                            <input type="checkbox" role="switch" bind:checked={confirmDetails} />
-                          </label>
-                        {/if}
-                        {#if codexScanning}
-                          <label class="scan-option">
-                            <CodexIcon size={15} />
-                            Codex 사용
-                            <input type="checkbox" role="switch" bind:checked={useCodex} />
-                          </label>
-                        {/if}
-                      </fieldset>
+                      <details class="scan-section scan-options" open={!scanSectionCollapsed.options}
+                        ontoggle={(event) => updateScanSection('options', event.currentTarget.open)}>
+                        <summary class="scan-group-label scan-section-toggle">
+                          분석 옵션 <ChevronDown size={12} aria-hidden="true" />
+                        </summary>
+                        <div class="scan-section-body">
+                          {#if !usb}
+                            <label class="scan-option">
+                              <ScanLine size={15} aria-hidden="true" />
+                              카드 상세 화면 활용
+                              <input type="checkbox" role="switch" bind:checked={confirmDetails} />
+                            </label>
+                          {/if}
+                          {#if codexScanning}
+                            <label class="scan-option">
+                              <CodexIcon size={15} />
+                              Codex 사용
+                              <input type="checkbox" role="switch" bind:checked={useCodex} />
+                            </label>
+                          {/if}
+                        </div>
+                      </details>
                     {/if}
                     <button class="button primary full" onclick={requestScan} disabled={!ready || launching || reviewBusy}>
                       <Camera size={17} /> 스캔 시작
@@ -1001,7 +1060,7 @@
 
     <div class="workspace-scroll workspace-content-scroll" bind:this={contentScrollViewport}>
       <div class="workspace-status">
-        {#if sidebarCollapsed && busy && !reviewOpen}
+        {#if (sidebarCollapsed || !showScanSidebar) && busy && !reviewOpen}
           <div class="panel scan-progress-inline collapsed-scan-progress">
             {@render scanProgress()}
           </div>
@@ -1009,27 +1068,35 @@
       </div>
       <div class="workspace-content" id="workspace-content">
         <WorkspaceHeader title={pageTitle}
-          description={catalogOnly ? '카드 상세에서 보유 수량을 입력하면 덱 추천에 반영됩니다.'
+          description={page === 'personal' ? '나만의 덱을 구성하세요.'
+            : catalogOnly ? '카드 상세에서 보유 수량을 입력하면 덱 추천에 반영됩니다.'
             : page === 'collection' ? '전체 카드 목록과 카드별 보유 수량을 확인하세요.'
             : '보유 카드로 구성하기 쉬운 티어 덱과 부족한 카드의 획득처를 확인하세요.'} />
-        {#key page}
-          <div class:workspace-page-enter={animatePageChange}>
-            {#if page === 'decks'}
-              <DeckWorkspace scan={result} {coverage} {codex} {scrollViewport} dropRates={catalog.dropRates}
-                catalogOnly={catalogOnly || !result} {tierVersion} {refreshingTiers} {tierMessage} onRefresh={() => requestTiers(true)} onScan={!mobileBrowser && sidebarCollapsed ? showScanControls : undefined}
+        {#each visitedPages as workspace (workspace)}
+          {@const active = workspace === page}
+          {@const viewport = active ? scrollViewport : undefined}
+          <div hidden={!active} class:workspace-card-panel={workspace === 'collection'}>
+            {#if workspace === 'personal'}
+              {#key copiedDeckId}
+                <PersonalDecks {collection} scrollViewport={viewport} initialDeckId={copiedDeckId} {coverage} scan={result} dropRates={catalog.dropRates} />
+              {/key}
+            {:else if workspace === 'decks'}
+              <DeckWorkspace bind:this={deckWorkspace} scan={result} {coverage} {codex} scrollViewport={viewport} {collection} dropRates={catalog.dropRates}
+                onCopyDeck={copyToPersonal} {copyingDeck}
+                catalogOnly={catalogOnly || !result} bind:tierSnapshot {tierVersion} {refreshingTiers} {tierMessage} onRefresh={() => requestTiers(true)} onScan={!mobileBrowser && sidebarCollapsed ? showScanControls : undefined}
                 bind:dockedResults={dockedDeckResults} onConnect={() => { if (!accountOpen) accountPanel(); }} onReview={openReview} />
             {:else}
-              <section class="panel collection-gallery" aria-label="카드 갤러리">
+              <section class="panel" aria-label="카드 갤러리">
                 {#key galleryScanId}
                   <CollectionExplorer {collection} scan={result} {coverage} dropRates={catalog.dropRates} onReview={openReview} layoutWidth={galleryLayoutWidth}
-                    bind:view={collectionView} ready={collectionReady} {scope} {scopeCounts} {scopeDocked} {scrollViewport}
-                    onScopeChange={changeScope} onDockChange={dockScope}
+                    bind:view={collectionView} ready={collectionReady} {scope} {scopeCounts} {scopeDocked} scrollViewport={viewport}
+                    onScopeChange={changeScope} onDockChange={dockScope} onFindDecks={findDecksForCard}
                     {catalogOnly} {hasPending} />
                 {/key}
               </section>
             {/if}
           </div>
-        {/key}
+        {/each}
       </div>
     </div>
   </div>

@@ -7,7 +7,8 @@
 
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { ArrowUpRight, ChevronLeft, ChevronRight, ImageOff, Pencil, X } from '@lucide/svelte';
+  import { ArrowUpRight, Check, ChevronLeft, ChevronRight, CircleAlert, EllipsisVertical, ImageOff, Layers2, Link2, Pencil, X } from '@lucide/svelte';
+  import { copyCardAddress } from './lib/card-share';
   import { canonicalCardId } from '../shared/card-data.mjs';
   import { cardPrintings } from '../shared/card-printings.mjs';
   import type { Art, CardEffectSection, PackDropRates, Scan } from './model';
@@ -25,11 +26,13 @@
 
   type CardNavigation = { previous?: GalleryCard; next?: GalleryCard; select: (key: string) => void };
 
-  let { card, trigger, local, gameEffects, quantity, scan = null, onReview, navigation, initialPrintingId,
-    onPrintingChange, prepareMorphTarget, dropRates, onClose }: {
+  let { card, trigger, local, gameEffects, quantity, scan = null, onReview, onFindDecks, navigation, initialPrintingId,
+    onPrintingChange, prepareMorphTarget, allowLinkCopy = false, dropRates, onClose }: {
     card: CollectionCard; local?: Art; gameEffects?: CardEffectSection[]; quantity?: string; scan?: Scan | null;
     trigger?: HTMLButtonElement;
     onReview?: (id: string) => void;
+    onFindDecks?: (id: string) => void;
+    allowLinkCopy?: boolean;
     navigation?: CardNavigation;
     initialPrintingId?: string;
     onPrintingChange?: (id: string) => void;
@@ -38,6 +41,30 @@
     onClose: () => void;
   } = $props();
   const languageHeadingId = $props.id();
+  let actions = $state<HTMLDivElement>();
+  let moreButton = $state<HTMLButtonElement>();
+  let menuOpen = $state(false);
+  const menuId = languageHeadingId + '-actions';
+
+  $effect(() => {
+    if (!menuOpen) return;
+    function dismissOutside(event: Event) {
+      if (!actions || !event.composedPath().includes(actions)) menuOpen = false;
+    }
+    document.addEventListener('pointerdown', dismissOutside, true);
+    document.addEventListener('focusin', dismissOutside);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside, true);
+      document.removeEventListener('focusin', dismissOutside);
+    };
+  });
+  let shareToast = $state.raw<{ copied: boolean }>();
+
+  $effect(() => {
+    if (!shareToast) return;
+    const timer = window.setTimeout(() => shareToast = undefined, 3000);
+    return () => window.clearTimeout(timer);
+  });
   let dialog: HTMLDialogElement;
   let closeButton: HTMLButtonElement;
   let cardContent: HTMLDivElement;
@@ -110,6 +137,8 @@
   onMount(() => {
     setMorphOrigin(trigger);
     dialog.toggleAttribute('data-morphed-open', document.documentElement.dataset.cardDetailTransition === 'opening');
+    // A restored card has no opener. Start focus on the dialog so Tab reaches Close first.
+    dialog.toggleAttribute('autofocus', !trigger);
     dialog.showModal();
     // Start shader setup and saved-capture recognition after the opening snapshot finishes.
     const enableEffects = () => { if (dialog?.open && !closing) effectsReady = true; };
@@ -277,6 +306,22 @@
 
   function handleDetailKeydown(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing) return;
+    if (menuOpen) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeMenu();
+      } else if (event.key === 'Tab') {
+        closeMenu();
+      } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault();
+        const items = Array.from(actions?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+        const index = items.indexOf(document.activeElement as HTMLButtonElement);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+          : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+        items[next]?.focus();
+      }
+      return;
+    }
     if (event.key === 'Escape') {
       dismiss(event);
       return;
@@ -285,6 +330,23 @@
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
     void moveCard(event.key === 'ArrowLeft' ? 'previous' : 'next');
+  }
+
+  async function openMenu(last = false) {
+    menuOpen = true;
+    await tick();
+    if (menuOpen) actions?.querySelector<HTMLButtonElement>(last ? '[role="menuitem"]:last-child' : '[role="menuitem"]')?.focus();
+  }
+
+  function closeMenu() {
+    moreButton?.focus({ preventScroll: true });
+    menuOpen = false;
+  }
+
+  async function shareCard() {
+    closeMenu();
+    const copied = await copyCardAddress(card.id, activePrinting?.id, dialog);
+    shareToast = { copied };
   }
 
   function setMorphOrigin(button?: HTMLButtonElement) {
@@ -390,15 +452,44 @@
       {#key card.id}
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can focus this scrollable region.) -->
         <div class="detail-body" role="region" aria-label="카드 상세 정보" tabindex="0" bind:this={detailBody}>
-          {#if languages.length > 1}
-            <div class="card-languages" role="group" aria-labelledby={languageHeadingId}>
-              <p class="picker-heading" id={languageHeadingId}>언어</p>
-              {#each languages as option (option)}
-                <button type="button" class="language-badge" lang={option} aria-pressed={language === option}
-                  onclick={() => selectLanguage(option)}><span>{cardLanguages[option].label}</span></button>
-              {/each}
+          {#if allowLinkCopy || onFindDecks}
+            <div class="card-actions" bind:this={actions}>
+              <button type="button" class="card-action" aria-label="더보기" aria-haspopup="menu"
+                aria-controls={menuId} aria-expanded={menuOpen} bind:this={moreButton}
+                onkeydown={event => {
+                  if (!menuOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+                    event.preventDefault();
+                    void openMenu(event.key === 'ArrowUp');
+                  }
+                }}
+                onclick={() => menuOpen ? closeMenu() : openMenu()}>
+                <EllipsisVertical size={18} aria-hidden="true" />
+              </button>
+              <div class="card-action-menu" role="menu" aria-label="카드 작업" id={menuId} hidden={!menuOpen}>
+                {#if onFindDecks}
+                  <button type="button" role="menuitem" tabindex="-1" onclick={() => { closeMenu(); onFindDecks?.(card.id); }}>
+                    <Layers2 size={18} aria-hidden="true" /> 활용덱 찾기
+                  </button>
+                {/if}
+                {#if allowLinkCopy}
+                  <button type="button" role="menuitem" tabindex="-1" onclick={shareCard}>
+                    <Link2 size={18} aria-hidden="true" /> 링크 복사
+                  </button>
+                {/if}
+              </div>
             </div>
           {/if}
+          <div class="detail-toolbar">
+            {#if languages.length > 1}
+              <div class="card-languages" role="group" aria-labelledby={languageHeadingId}>
+                <p class="picker-heading" id={languageHeadingId}>언어</p>
+                {#each languages as option (option)}
+                  <button type="button" class="language-badge" lang={option} aria-pressed={language === option}
+                    onclick={() => selectLanguage(option)}><span>{cardLanguages[option].label}</span></button>
+                {/each}
+              </div>
+            {/if}
+          </div>
           {#if showPrintings}
             <div class="printing-picker" role="group" aria-label={quantity === undefined ? '가공' : '가공별 보유 수량'}>
               <p class="picker-heading">가공</p>
@@ -521,6 +612,16 @@
       {/key}
     </div>
   </div>
+  <div class="operation-toast">
+    <div role="status">
+      {#if shareToast}
+        <div class="notice" class:warning={!shareToast.copied}>
+          {#if shareToast.copied}<Check size={17} aria-hidden="true" />{:else}<CircleAlert size={17} aria-hidden="true" />{/if}
+          <span>{shareToast.copied ? '주소가 클립보드에 복사되었습니다.' : '주소를 복사하지 못했습니다. 클립보드 권한을 확인해 주세요.'}</span>
+        </div>
+      {/if}
+    </div>
+  </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 </dialog>
 
@@ -531,6 +632,7 @@
     color: var(--ink); background: var(--floating-surface); overflow: hidden;
   }
   .card-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+  .card-dialog:focus { outline: none; }
   .card-dialog.with-printings { width: min(950px, calc(100% - 28px)); }
   .card-dialog.with-navigation {
     --card-step-size: 44px;
@@ -545,13 +647,13 @@
   }
   @keyframes card-dialog-appear { from { opacity: 0; } }
   :global([data-card-detail-transition]) .card-dialog[open] { view-transition-name: card-detail-panel; animation: none; }
-  .detail-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 20px 24px; border-bottom: 1px solid var(--section-divider); }
+  .detail-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 20px 24px; border-bottom: 1px solid var(--section-divider); }
   .detail-header > div { min-width: 0; }
   .detail-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
   .detail-title h2 { font-size: clamp(21px, 4vw, 27px); line-height: 1.2; letter-spacing: -.025em; overflow-wrap: anywhere; }
   .detail-id { color: var(--muted); font-weight: 650; font-size: 13px; font-variant-numeric: tabular-nums; }
   .english-name { margin-top: 4px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-  .card-languages { display: flex; flex-wrap: wrap; min-width: 0; column-gap: 6px; margin-bottom: 8px; }
+  .card-languages { display: flex; flex-wrap: wrap; min-width: 0; column-gap: 6px; }
   .card-languages .picker-heading { flex-basis: 100%; margin-bottom: 1px; }
   .language-badge {
     display: inline-grid; align-items: center; min-height: 28px; padding: 0; border: 0; border-radius: 6px;
@@ -568,12 +670,14 @@
   @media (pointer: coarse) {
     .language-badge { min-height: 44px; }
   }
+  .close-card { display: flex; flex: none; }
   .close-card .icon-button { min-height: 36px; width: 36px; }
   .card-dialog-content {
+    position: relative;
     display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 9fr); grid-template-rows: minmax(0, 1fr);
-    min-height: 0; gap: 24px; padding: 24px;
+    min-height: 0; gap: 24px; padding: var(--detail-inset);
   }
-  .card-dialog-viewport { display: grid; grid-template-rows: minmax(0, 1fr); min-height: 0; overflow: clip; }
+  .card-dialog-viewport { --detail-inset: 24px; position: relative; display: grid; grid-template-rows: minmax(0, 1fr); min-height: 0; overflow: clip; }
   .card-step {
     position: absolute; inset-block-start: 50%; translate: 0 -50%;
     display: grid; place-items: center; width: var(--card-step-size); height: var(--card-step-size);
@@ -625,11 +729,42 @@
   }
   /* Let the artwork size the shared desktop row. */
   .detail-body {
+    --more-button-size: 36px;
     display: flex; flex-direction: column; min-width: 0; min-height: 0; contain: size;
     margin: -4px; padding: 4px; overflow: hidden auto; overscroll-behavior-y: contain;
     scrollbar-gutter: stable;
   }
   .detail-body > * { flex: none; }
+  .detail-toolbar { margin-bottom: 8px; }
+  .detail-toolbar:empty { display: none; }
+  .card-actions + .detail-toolbar {
+    display: block; min-block-size: var(--more-button-size); padding-inline-end: calc(var(--more-button-size) + 8px);
+  }
+  .card-actions {
+    position: sticky; inset-block-start: 4px; z-index: 2; align-self: flex-end;
+    margin-block-end: calc(0px - var(--more-button-size)); border-radius: 7px; background: var(--floating-surface);
+  }
+  .card-action-menu {
+    position: absolute; inset-inline-end: 0; inset-block-start: calc(100% + 6px);
+    width: max-content; min-width: 132px; padding: 4px; border: 1px solid var(--section-divider);
+    border-radius: 9px; background: var(--floating-surface); box-shadow: 0 4px 14px rgb(0 0 0 / 20%);
+  }
+  .card-action-menu button {
+    display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 6px 10px;
+    border: 0; border-radius: 5px; background: transparent; color: var(--ink); font-size: 13px;
+  }
+  .card-action-menu button:hover,
+  :global(:root[data-keyboard-navigation]) .card-action-menu button:focus-visible { background: var(--hover-surface); }
+  .card-action-menu button:focus-visible { outline-offset: -2px; }
+  .card-action {
+    display: grid; place-items: center; width: var(--more-button-size); height: var(--more-button-size); padding: 0;
+    border: 0; border-radius: 7px; background: transparent; color: var(--muted);
+  }
+  .card-action:is(:hover, [aria-expanded="true"]),
+  :global(:root[data-keyboard-navigation]) .card-action:focus-visible { background: var(--hover-surface); color: var(--ink); }
+  @media (pointer: coarse) {
+    .card-action-menu button { min-height: 44px; }
+  }
   .detail-body:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .card-metrics { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; color: var(--ink); }
   .card-metrics > div { display: grid; align-content: start; gap: 4px; padding: 7px 9px; border-radius: 6px; background: light-dark(#eef1f5, #3a3a3a); }
@@ -641,7 +776,8 @@
   .color-badge { background: var(--control-surface); box-shadow: inset 0 0 0 1px var(--panel-border); }
   .quantity-badge { background: var(--navy); color: white; font-variant-numeric: tabular-nums; }
   .quantity-edit { border: 0; }
-  .quantity-edit:hover, .quantity-edit:focus-visible { background: var(--accent-hover); }
+  .quantity-edit:hover,
+  :global(:root[data-keyboard-navigation]) .quantity-edit:focus-visible { background: var(--accent-hover); }
   @media (pointer: coarse) {
     .quantity-edit { min-height: 44px; }
   }
@@ -698,9 +834,10 @@
   @media (max-width: 600px) {
     .card-dialog.with-navigation { --card-step-gap: 4px; }
     .detail-header { padding: 14px 16px; }
+    .card-dialog-viewport { --detail-inset: 16px; }
     .card-dialog-content {
       grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
-      gap: 12px; padding: 12px 16px 16px;
+      gap: 12px; padding: 12px var(--detail-inset) var(--detail-inset);
     }
     .detail-art { width: min(100%, 300px, calc(28dvh * 367 / 512)); justify-self: center; }
     .detail-body { contain: none; }

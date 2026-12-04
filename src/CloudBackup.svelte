@@ -157,7 +157,7 @@
   .backup-file:disabled, .backup-file:has(:disabled) { opacity: .6; }
   .backup-import { cursor: pointer; position: relative; }
   .backup-import input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: inherit; }
-  .backup-import:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+  :global(:root[data-keyboard-navigation]) .backup-import:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
   @media (width < 720px) {
     .cloud-backup { position: static; }
     .cloud-backup .account-panel { inset-inline-end: var(--topbar-end-inset); }

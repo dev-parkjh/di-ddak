@@ -61,6 +61,10 @@ export type DeckView = {
   codexAnalysis?: { key: string; recommendations: Advice[] };
 };
 
+export type TierStandingsSnapshot = Pick<DeckView, 'standings' | 'checkedSources' | 'savedReportDates' | 'fetchedAt' | 'publicTierAt'> & {
+  version: number;
+};
+
 export type Scanner = {
   platform: string;
   decks(color: Color | ''): Promise<DeckView>;

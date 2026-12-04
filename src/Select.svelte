@@ -267,7 +267,7 @@
   .option-labels, .option[aria-selected="true"] { font-weight: 650; }
   .option:hover, .option.active { background: var(--hover-surface); }
   .option[aria-selected="true"] { background: var(--wash); color: var(--accent); }
-  .trigger:focus-visible[aria-expanded="true"] + .options .option.active {
+  :global(:root[data-keyboard-navigation]) .trigger:focus-visible[aria-expanded="true"] + .options .option.active {
     outline: 2px solid var(--accent); outline-offset: -2px;
   }
 </style>

@@ -142,7 +142,7 @@
   .scope, .status { gap: 6px; color: var(--muted); font-size: 12px; }
   .scope { margin: 5px 0 17px; }
   form { border: 1px solid var(--panel-border); border-radius: 12px; background: light-dark(transparent, var(--control-surface)); }
-  form:has(textarea:focus-visible) { border-color: var(--accent); }
+  :global(:root[data-keyboard-navigation]) form:has(textarea:focus-visible) { border-color: var(--accent); }
   textarea { display: block; width: 100%; padding: 14px; resize: vertical; min-height: 80px; max-height: 32dvh;
     border: 0; border-radius: 12px 12px 0 0; outline: none; font: inherit; line-height: 1.55;
     color: var(--ink); background: light-dark(var(--paper), transparent); caret-color: var(--accent); }
@@ -167,7 +167,8 @@
   .reply li { border-top: 1px solid var(--section-divider); }
   .recommendation { display: grid; width: 100%; grid-template-columns: 1fr auto; align-items: center; gap: 4px 12px;
     border: 0; padding: 12px 6px; background: transparent; text-align: start; overflow-wrap: anywhere; }
-  .recommendation:hover, .recommendation:focus-visible { background: var(--wash); }
+  .recommendation:hover,
+  :global(:root[data-keyboard-navigation]) .recommendation:focus-visible { background: var(--wash); }
   .recommendation span { grid-column: 1 / -1; font-size: 13px; line-height: 1.6; color: var(--muted); }
   @media (prefers-reduced-motion: reduce) { .status :global(.spin), .progress-steps :global(.spin) { animation: none; } }
 </style>
