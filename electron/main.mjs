@@ -26,6 +26,7 @@ import { analyzeSavedList, awaitingReview, listEvidence } from './recovery.mjs';
 import { recoverPriorIdentities } from './prior-observations.mjs';
 import { MOSAIC_LAYOUT_VERSION, stitchAndAnalyze } from './mosaic.mjs';
 import { CodexConnection, askCodex, codexModels, resolveCodexChoice } from './codex.mjs';
+import { reviewScanCards } from './codex-scan.mjs';
 import { run as processRun, tesseractPath } from './process.mjs';
 import { analyze, confirmSavedList, importDetails } from './scanner.mjs';
 import { learnSavedRun, referenceIndex, saveReferences, thumbnailEvidence } from './thumbnails.mjs';
@@ -57,6 +58,7 @@ let catalogJob;
 let deckFeed;
 let publicTierAt;
 let adviceJob;
+let cardReviewJob;
 const codex = new CodexConnection(root, (url) => shell.openExternal(url), (status) => {
   if (window && !window.isDestroyed()) window.webContents.send('codex-changed', status);
 });
@@ -105,40 +107,59 @@ async function refreshCatalog() {
   return catalogInfo();
 }
 
-async function job(mode, action, retry = false) {
+async function withScanJob(action) {
   idle();
   const controller = new AbortController();
   active = controller;
   let finish;
-  finishing = new Promise((resolve) => { finish = resolve; });
-  let session;
+  finishing = new Promise(resolve => { finish = resolve; });
+  const progress = (label, detail) => {
+    if (!window?.isDestroyed()) window?.webContents.send('progress', { label, detail });
+  };
   try {
-    const ocr = await tesseractPath();
-    await processRun(ocr, ['--version']);
-    const languages = await processRun(ocr, ['--list-langs']);
-    if (!languages.stdout.toString().split(/\r?\n/).includes('eng')) {
-      throw new Error('Tesseract의 영어 인식 데이터(eng)를 설치해 주세요.');
-    }
-    session = retry ? current : await newRun(scans, mode);
-    const progress = (label, detail) => {
-      if (!window?.isDestroyed()) window?.webContents.send('progress', { label, detail });
-    };
-    await action(session, ocr, controller.signal, progress);
-  } catch (error) {
-    if (!session?.items.length && !session?.captureFrames?.length) throw error;
-    session.warning = controller.signal.aborted ? '작업을 중지했습니다. 저장된 이미지는 다시 분석할 수 있습니다.' : error.message;
+    return await action(controller.signal, progress);
   } finally {
+    active = null;
+    finish();
+  }
+}
+
+function job(mode, action, retry = false) {
+  return withScanJob(async (signal, progress) => {
+    let session;
     try {
+      const ocr = await tesseractPath();
+      await processRun(ocr, ['--version']);
+      const languages = await processRun(ocr, ['--list-langs']);
+      if (!languages.stdout.toString().split(/\r?\n/).includes('eng')) {
+        throw new Error('Tesseract의 영어 인식 데이터(eng)를 설치해 주세요.');
+      }
+      session = retry ? current : await newRun(scans, mode);
+      await action(session, ocr, signal, progress);
+    } catch (error) {
+      if (!session?.items.length && !session?.captureFrames?.length) throw error;
+      session.warning = signal.aborted ? '작업을 중지했습니다. 저장된 이미지는 다시 분석할 수 있습니다.' : error.message;
+    } finally {
       if (session) {
         await writeJson(join(session.folder, 'manifest.json'), session);
         if (session.items.length || session.captureComplete || session.captureFrames?.length) current = session;
       }
-    } finally {
-      active = null;
-      finish();
     }
+    return result();
+  });
+}
+
+async function reviewWithCodex(session, choice, signal, progress) {
+  if (!choice?.model || !choice.effort) throw new Error('Codex 모델과 추론 수준을 선택해 주세요.');
+  const controller = new AbortController();
+  cardReviewJob = controller;
+  try {
+    const selected = await resolveCodexChoice(codex, choice);
+    return await reviewScanCards(codex, session, catalog().cards, selected,
+      AbortSignal.any([signal, controller.signal]), progress);
+  } finally {
+    cardReviewJob = null;
   }
-  return result();
 }
 
 function createWindow() {
@@ -320,6 +341,7 @@ handle('codex-models', () => codexModels(codex));
 handle('codex-login', () => codex.login());
 handle('codex-cancel-login', () => codex.cancelLogin());
 handle('codex-logout', async () => {
+  cardReviewJob?.abort();
   adviceJob?.abort();
   return codex.logout();
 });
@@ -396,6 +418,19 @@ handle('import-catalog', async () => {
 handle('scan', (serial, confirmDetails) => job('device', async (session, ocr, signal, progress) => {
   const previous = await latestRun(scans, { before: session.id, completeDevice: true }).catch(() => null);
   await runDeviceScan({ session, serial, ocr, signal, progress, previous, catalog: catalog().cards, thumbnailCache, confirmDetails });
+}));
+handle('codex-review-scan', (scanId, choice) => withScanJob(async (signal, progress) => {
+  if (!current || current.id !== scanId) throw new Error('스캔 결과가 변경되었습니다. 현재 결과를 확인해 주세요.');
+  const session = { ...current, items: current.items.map(item => ({ ...item })) };
+  let error;
+  try {
+    await reviewWithCodex(session, choice, signal, progress);
+  } catch (value) {
+    error = value.message;
+  }
+  await writeJson(join(session.folder, 'manifest.json'), session);
+  current = session;
+  return { scan: result(), error };
 }));
 handle('import-images', async () => {
   idle();

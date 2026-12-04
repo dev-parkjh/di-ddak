@@ -67,6 +67,7 @@ export type Scanner = {
   usePublicTier?(payload: string): Promise<boolean>;
   openDeckSource(url: string): Promise<void>;
   codexStatus(): Promise<CodexStatus>;
+  codexReviewScan?(scanId: string, choice: CodexChoice): Promise<{ scan: Scan; error?: string }>;
   codexModels?(): Promise<CodexModel[]>;
   codexLogin(): Promise<CodexStatus>;
   codexCancelLogin(): Promise<CodexStatus>;

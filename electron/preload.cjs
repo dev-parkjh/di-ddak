@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('scanner', {
   usePublicTier: invoke('use-public-tier'),
   openDeckSource: invoke('open-deck-source'),
   codexStatus: invoke('codex-status'),
+  codexReviewScan: invoke('codex-review-scan'),
   codexModels: invoke('codex-models'),
   codexLogin: invoke('codex-login'),
   codexCancelLogin: invoke('codex-cancel-login'),

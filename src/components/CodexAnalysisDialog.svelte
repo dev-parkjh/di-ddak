@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { tick } from 'svelte';
   import { ArrowRight, ArrowUp, Check, Circle, Layers2, LoaderCircle, Square, X } from '@lucide/svelte';
-  import Select from '../Select.svelte';
+  import CodexModelSettings from './CodexModelSettings.svelte';
   import CodexIcon from './CodexIcon.svelte';
   import type { Advice, CodexAdviceStage, CodexChoice, CodexModel, DeckPlan } from '../model';
 
@@ -24,10 +24,6 @@
   } = $props();
 
   const uid = $props.id();
-  const effortLabels = new Map(Object.entries({
-    none: '없음', minimal: '최소', low: '낮음', medium: '보통', high: '높음',
-    xhigh: '매우 높음', max: '최대', ultra: '울트라', persistent: '지속'
-  }));
   const steps: { id: CodexAdviceStage; label: string }[] = [
     { id: 'preparing', label: '후보 덱 준비' },
     { id: 'connecting', label: 'Codex 연결 및 모델 확인' },
@@ -36,61 +32,21 @@
   ];
   let dialog: HTMLDialogElement;
   let editor = $state<HTMLTextAreaElement>();
-  let models = $state<CodexModel[]>([]);
-  let modelId = $state('');
-  let effort = $state('');
+  let choice = $state<CodexChoice>();
   let preference = $state('');
-  let loading = $state(false);
-  let modelError = $state('');
-  const selected = $derived(models.find(({ id }) => id === modelId));
-  const modelOptions = $derived(models.map(({ id, name }) => ({ value: id, label: name })));
-  const effortOptions = $derived((selected?.efforts ?? []).map(value => ({ value, label: effortLabels.get(value) ?? value })));
-  const ready = $derived(!loading && !analyzing && !!selected?.efforts.includes(effort));
   const deckNames = $derived(new Map(decks.map(deck => [deck.id, deck.name])));
   const activeStep = $derived(steps.findIndex(step => step.id === stage));
 
-  async function load() {
-    loading = true;
-    modelError = '';
-    try {
-      const available = await loadModels();
-      if (!dialog?.open) return;
-      const model = available.find(({ id }) => id === preferredChoice?.model)
-        ?? available.find(({ isDefault }) => isDefault) ?? available[0];
-      if (!model) throw new Error('사용 가능한 Codex 모델을 확인하지 못했습니다.');
-      models = available;
-      modelId = model.id;
-      const preferred = preferredChoice?.effort;
-      effort = preferred && model.efforts.includes(preferred) ? preferred : model.defaultEffort;
-    } catch (value) {
-      if (dialog?.open) modelError = String(value instanceof Error ? value.message : value)
-        .replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
-    } finally {
-      loading = false;
-    }
-  }
-
-  function changeModel(id: string) {
-    const model = models.find(option => option.id === id);
-    if (!model) return;
-    modelId = id;
-    if (!model.efforts.includes(effort)) effort = model.defaultEffort;
-  }
-
   function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (ready && dialog.open) onConfirm({ model: modelId, effort }, preference.trim());
+    if (choice && !analyzing && dialog.open) onConfirm(choice, preference.trim());
   }
 
   function composeKey(event: KeyboardEvent) {
     if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
-    if (!event.repeat && ready) editor?.form?.requestSubmit();
+    if (!event.repeat && choice && !analyzing) editor?.form?.requestSubmit();
   }
-
-  onMount(() => {
-    if (!recommendations.length) void load();
-  });
 
   $effect(() => {
     if (visible && !dialog.open) {
@@ -157,12 +113,7 @@
           aria-label="덱 추천 기준 (선택)" placeholder="어떤 기준으로 덱을 추천할까요?"
           onkeydown={composeKey}></textarea>
       {/if}
-      {#if modelError || error}
-        <div class="failure" role="alert">
-          <span>{modelError || error}</span>
-          {#if modelError}<button type="button" class="text-button" onclick={load}>다시 시도</button>{/if}
-        </div>
-      {/if}
+      {#if error}<div class="failure" role="alert">{error}</div>{/if}
       <footer>
         {#if analyzing}
           {#if stopping}
@@ -172,15 +123,8 @@
           {/if}
           <button type="button" class="action" disabled={stopping} aria-label="분석 중지" title="분석 중지" onclick={onStop}><Square size={14} fill="currentColor" /></button>
         {:else}
-          {#if loading}
-            <span class="status" role="status"><LoaderCircle class="spin" size={15} /> 모델 불러오는 중…</span>
-          {:else if selected}
-            <div class="settings">
-              <Select label="모델" options={modelOptions} bind:value={() => modelId, changeModel} />
-              <Select label="추론 수준" options={effortOptions} bind:value={effort} />
-            </div>
-          {/if}
-          <button type="submit" class="action" disabled={!ready} aria-label="분석 시작" title="분석 시작 (Enter)"><ArrowUp size={19} /></button>
+          <CodexModelSettings {loadModels} {preferredChoice} bind:choice />
+          <button type="submit" class="action" disabled={!choice} aria-label="분석 시작" title="분석 시작 (Enter)"><ArrowUp size={19} /></button>
         {/if}
       </footer>
     </form>
@@ -189,7 +133,7 @@
 
 <style>
   .analysis-dialog { width: min(520px, calc(100% - 24px)); padding: 20px; }
-  header, .heading, .scope, footer, .settings, .status, .failure { display: flex; align-items: center; }
+  header, .heading, .scope, footer, .status, .failure { display: flex; align-items: center; }
   header, footer, .failure { justify-content: space-between; gap: 12px; }
   .heading { gap: 9px; }
   .close, .action { display: grid; place-items: center; width: 34px; height: 34px; flex: none; padding: 0; border: 0; }
@@ -212,15 +156,11 @@
   .progress-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   textarea::placeholder { color: var(--muted); }
   footer { padding: 8px; border-top: 1px solid var(--section-divider); }
-  .settings { flex: 1; min-width: 0; flex-wrap: wrap; gap: 4px; }
-  .settings :global(.trigger) { border-color: transparent; background: transparent; }
-  .settings :global(.trigger:hover), .settings :global(.trigger[aria-expanded="true"]) { background: var(--wash); }
   .action { margin-inline-start: auto; border-radius: 50%; color: var(--on-accent); background: var(--accent); }
   .action:hover:not(:disabled) { background: var(--accent-hover); }
   .action:disabled { background: var(--border); color: var(--muted); }
   .status { padding-inline: 6px; }
   .failure { flex-wrap: wrap; padding: 8px 14px; color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
-  .failure button { color: inherit; }
   .reply h3 { font-size: 14px; }
   .reply h3 span { color: var(--accent); }
   .reply ul { padding: 0; margin: 8px 0 0; list-style: none; }

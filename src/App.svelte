@@ -2,10 +2,11 @@
   import { onMount, tick, type Snippet } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import {
-    ArrowUpRight, Camera, Check, CircleAlert, CircleQuestionMark, ClipboardCheck, GalleryHorizontalEnd,
-    Layers2, ListChecks, Maximize2, Minimize2, Moon, PanelLeft, Play, Plug, RefreshCw, ScanLine, Smartphone, Sun, Trash2, X
+    Camera, Check, ChevronRight, CircleAlert, CirclePlay, CircleQuestionMark, ClipboardCheck, GalleryHorizontalEnd,
+    Layers2, ListChecks, Maximize2, Minimize2, Moon, PanelLeft, Plug, RefreshCw, ScanLine, Smartphone, Sun, Trash2, TriangleAlert, X
   } from '@lucide/svelte';
   import CodexIcon from './components/CodexIcon.svelte';
+  import CodexScanDialog from './components/CodexScanDialog.svelte';
   import CloudBackup from './CloudBackup.svelte';
   import CollectionExplorer from './CollectionExplorer.svelte';
   import CollectionScope from './CollectionScope.svelte';
@@ -22,7 +23,7 @@
   import { trackScrollbarActivity } from './lib/scrollbars';
   import { readTheme, setTheme } from './lib/theme';
   import type { BackupView, createCloudBackup } from './lib/cloud-backup';
-  import type { Catalog, CodexStatus, Device, Evidence, Item, Progress, Scan } from './model';
+  import type { Catalog, CodexChoice, CodexStatus, Device, Evidence, Item, Progress, Scan } from './model';
 
   let { mobileBrowser }: { mobileBrowser: boolean } = $props();
 
@@ -82,6 +83,16 @@
   let importDialog: HTMLDialogElement;
   let resetScanError = $state('');
   let confirmDetails = $state(false);
+  let useCodex = $state(false);
+  let codexAction = $state<'device' | 'review'>();
+  let preferredScanChoice = $state<CodexChoice>();
+  const codexScanning = $derived(desktop && codex.status === 'connected' && !!api.codexModels && !!api.codexReviewScan);
+  $effect(() => {
+    if (!codexScanning) {
+      useCodex = false;
+      codexAction = undefined;
+    }
+  });
   let stopping = $state(false);
   let readingDevices = $state(false);
   let deviceRead = 0;
@@ -121,7 +132,7 @@
   const device = $derived(devices.find((entry) => entry.serial === serial));
   const ready = $derived(device?.status === 'device');
   const reviewBusy = $derived(busy || savingReview || readingCatalog || resettingScan || cloudApplying);
-  const backupBlocked = $derived(initializing || reviewBusy || reviewOpen || confirmingReset);
+  const backupBlocked = $derived(initializing || reviewBusy || reviewOpen || confirmingReset || !!codexAction);
   const hasScanData = $derived(Boolean(result || savedDraft));
   const collectionTitle = $derived(catalogOnly ? '전체 카드' : '카드풀');
   const decksTitle = $derived(catalogOnly ? '티어 덱 추천' : '덱 추천');
@@ -130,6 +141,8 @@
   const total = $derived(cards.reduce((sum, card) => sum + card.quantity, 0));
   const pending = $derived((result?.items ?? []).filter((item) =>
     !item.excluded && (Boolean(item.reason) || !item.analyzed)));
+  const codexPending = $derived(pending.filter(item => !item.reviewed && (item.detail
+    || (item.list && Number.isFinite(item.x) && Number.isFinite(item.y)))).length);
   const hasPending = $derived(pending.length > 0);
   const coverage: ScanCoverage = $derived(!result ? 'none'
     : result.mode === 'device' && result.captureComplete && !hasPending && !result.warning ? 'complete' : 'partial');
@@ -348,6 +361,7 @@
   onMount(() => {
     const disconnect = api.onProgress((event) => { progress = event; });
     const stopAccount = api.onCodexChange((state) => { codex = state; });
+    if (desktop) void accountAction('status');
     const stopUsb = usb?.onChange(() => { void refreshDevices(); });
     void (async () => {
       try {
@@ -446,7 +460,20 @@
     }
   }
 
-  async function start(nextMode: 'device' | 'retry' | 'confirm') {
+  function requestScan() {
+    if (useCodex && codexScanning) codexAction = 'device';
+    else void start('device');
+  }
+
+  function confirmCodex(choice: CodexChoice) {
+    const action = codexAction;
+    codexAction = undefined;
+    if (!action || !codexScanning || (action === 'device' && !ready)) return;
+    preferredScanChoice = choice;
+    void start(action, choice);
+  }
+
+  async function start(nextMode: 'device' | 'retry' | 'confirm' | 'review', choice?: CodexChoice) {
     if (reviewBusy) return;
     toast = undefined;
     stopping = false;
@@ -455,15 +482,26 @@
       ? { label: '스캔 중', detail: 'Android 화면 확인 중' }
       : null;
     try {
-      const withDetails = confirmDetails;
-      confirmDetails = false;
-      const next = await (nextMode === 'device' ? api.scan(serial, withDetails)
-        : nextMode === 'confirm' ? api.confirmSavedList(serial) : api.retry());
-      if (next) {
+      if (nextMode === 'device') {
+        const withDetails = confirmDetails;
+        confirmDetails = false;
+        useCodex = false;
+        result = await api.scan(serial, withDetails);
+      } else if (nextMode !== 'review') {
+        const next = await (nextMode === 'confirm' ? api.confirmSavedList(serial) : api.retry());
+        if (!next) return;
         result = next;
-        allEvidence = false;
-        void selectReviewItem(reviewDialog?.open ? firstReviewItem() : undefined);
       }
+      if (choice && codexScanning && result && codexPending && !stopping && api.codexReviewScan) {
+        progress = { label: 'Codex로 미확인 카드 검토 중', detail: '모델 연결 중' };
+        const before = pending.length;
+        const review = await api.codexReviewScan(result.id, choice);
+        result = review.scan;
+        toast = review.error ? { message: review.error, kind: 'warning' }
+          : { message: `Codex 검토 완료 · ${before - pending.length}건 추가 확인 · 미확인 ${pending.length}건` };
+      }
+      allEvidence = false;
+      void selectReviewItem(reviewDialog?.open ? firstReviewItem() : undefined);
     } catch (value) {
       report(value);
     } finally {
@@ -830,6 +868,10 @@
                 <button class="button outline full" aria-haspopup="dialog" aria-controls="scan-review" onclick={() => openReview()}>
                   <ClipboardCheck size={16} aria-hidden="true" /> 검토 대기
                 </button>
+                {#if codexScanning && codexPending}
+                  <button class="button outline full" aria-haspopup="dialog" disabled={reviewBusy}
+                    onclick={() => codexAction = 'review'}><CodexIcon size={16} /> Codex로 검토</button>
+                {/if}
               {:else if canRetry}
                 <button class="button outline full" disabled={reviewBusy} onclick={() => start('retry')}>
                   <RefreshCw size={15} aria-hidden="true" /> 저장된 이미지 다시 분석
@@ -857,7 +899,7 @@
                   <p class="scan-support">{window.isSecureContext ? '이 브라우저에서는 USB 기기를 연결할 수 없습니다. PC의 Chrome 또는 Edge에서 이 페이지를 열어 스캔하세요.' : 'USB 스캔을 사용하려면 이 페이지를 HTTPS 또는 localhost로 여세요.'}</p>
                 {:else}
                   {#if !usbEmpty}
-                    <label for="device">Android 기기</label>
+                    <label class="scan-group-label" for="device">Android 기기</label>
                     <div class="device-picker">
                       <Select id="device" class="device-select" label="Android 기기" options={deviceOptions}
                         bind:value={serial} disabled={busy || connectingUsb} placeholder="연결된 기기 없음">
@@ -890,19 +932,56 @@
                     <p class="device-hint"><Plug size={14} /> {device?.status === 'unauthorized' ? '기기에서 USB 디버깅을 허용하세요.' : 'USB 디버깅이 켜진 기기를 연결하세요.'}</p>
                   {/if}
                   {#if !usbEmpty}
-                    <button class="button outline full launch" onclick={launch} disabled={!ready || busy || launching}>
-                      <Play size={15} /> {launching ? '앱 실행 중' : '알리시온 실행'} <ArrowUpRight size={14} class="end-icon" />
-                    </button>
-
-                    <div class="instructions">
-                      <strong>스캔하기 전에</strong>
-                      <p>앱에서 <b>카드 → 카드 목록</b>을 열고 필터를 <b>보유 중인 것만</b>으로 설정하세요. 검색과 다른 필터는 초기화하세요.</p>
-                    </div>
+                    <section class="instructions" aria-labelledby="scan-instructions-title">
+                      <h3 class="scan-group-label" id="scan-instructions-title">사용 방법</h3>
+                      <ol role="list">
+                        <li>
+                          <div class="launch-step">
+                            {launching ? '앱 실행 중' : '앱 실행'}
+                            <button type="button" class="step-play" aria-label="알리시온 실행" title="알리시온 실행"
+                              onclick={launch} disabled={!ready || busy || launching}>
+                              <CirclePlay size={16} aria-hidden="true" />
+                            </button>
+                          </div>
+                        </li>
+                        <li>
+                          카드 목록으로 이동
+                          <div class="scan-menu-path">
+                            <span>카드</span>
+                            <ChevronRight size={12} aria-hidden="true" />
+                            <span>카드 목록</span>
+                          </div>
+                        </li>
+                        <li>스캔 시작</li>
+                      </ol>
+                      <p class="notice warning scan-caution">
+                        <TriangleAlert size={13} aria-hidden="true" />
+                        <span>끝날 때까지 스마트폰 조작을 잠시 멈춰주세요.</span>
+                      </p>
+                    </section>
                   {/if}
 
                   {#if !busy && !usbEmpty}
-                    {#if !usb}<label class="detail-option"><input type="checkbox" bind:checked={confirmDetails} /> 미확인 카드 상세 화면 열기</label>{/if}
-                    <button class="button primary full" onclick={() => start('device')} disabled={!ready || launching || reviewBusy}>
+                    {#if !usb || codexScanning}
+                      <fieldset class="scan-options">
+                        <legend class="scan-group-label">분석 옵션</legend>
+                        {#if !usb}
+                          <label class="scan-option">
+                            <ScanLine size={15} aria-hidden="true" />
+                            카드 상세 화면 활용
+                            <input type="checkbox" role="switch" bind:checked={confirmDetails} />
+                          </label>
+                        {/if}
+                        {#if codexScanning}
+                          <label class="scan-option">
+                            <CodexIcon size={15} />
+                            Codex 사용
+                            <input type="checkbox" role="switch" bind:checked={useCodex} />
+                          </label>
+                        {/if}
+                      </fieldset>
+                    {/if}
+                    <button class="button primary full" onclick={requestScan} disabled={!ready || launching || reviewBusy}>
                       <Camera size={17} /> 스캔 시작
                     </button>
                   {/if}
@@ -959,6 +1038,11 @@
 
   {@render operationToast(!reviewOpen)}
 
+  {#if codexAction && codexScanning && api.codexModels}
+    <CodexScanDialog scanning={codexAction === 'device'} count={codexPending} loadModels={api.codexModels}
+      preferredChoice={preferredScanChoice} onConfirm={confirmCodex} onClose={() => codexAction = undefined} />
+  {/if}
+
   <dialog class="review-dialog reset-scan-dialog" bind:this={importDialog} role="alertdialog"
     aria-labelledby="import-collection-title" aria-describedby="import-collection-detail">
     <header class="review-dialog-header">
@@ -1011,7 +1095,7 @@
     </header>
     <div class="scan-help-content">
       <div class="notice warning" id="scan-help-warning">
-        <CircleAlert size={16} aria-hidden="true" />
+        <TriangleAlert size={16} aria-hidden="true" />
         <span>보유 카드 조회용 공식 API가 공개되어 있지 않아 게임 화면을 캡처해 분석합니다. 스캔 기능 이용에 따른 책임은 사용자에게 있습니다.</span>
       </div>
       {#if usb}
@@ -1039,7 +1123,7 @@
         </li>
         <li>
           <strong>보유 카드만 표시</strong>
-          <p><b>알리시온 실행</b>을 누르세요. 게임에서 <b>카드 → 카드 목록</b>을 열고 <b>보유 중인 것만</b>을 선택하세요. 검색어와 다른 필터는 초기화하세요.</p>
+          <p><b>앱 실행</b> 옆의 재생 버튼을 누르세요. 게임에서 <b>카드 → 카드 목록</b>을 열고 <b>보유 중인 것만</b>을 선택하세요. 검색어와 다른 필터는 초기화하세요.</p>
         </li>
         <li><strong>스캔 시작</strong>을 누르세요.</li>
       </ol>
@@ -1082,8 +1166,12 @@
         {#if !reviewCardId && result && (result.items.length || canRetry)}
           <div class="review-tools">
             <label><input type="checkbox" checked={allEvidence} onchange={changeReviewFilter} disabled={reviewBusy} /> 모든 카드 항목 보기</label>
-            {#if canRetry || (desktop && canConfirm)}
+            {#if canRetry || (desktop && canConfirm) || (codexScanning && codexPending)}
               <div class="review-tool-actions">
+                {#if codexScanning && codexPending}
+                  <button type="button" class="button outline" aria-haspopup="dialog" disabled={reviewBusy}
+                    onclick={() => codexAction = 'review'}><CodexIcon size={15} /> Codex로 검토</button>
+                {/if}
                 {#if canRetry}
                   <button type="button" class="button outline" onclick={() => start('retry')} disabled={reviewBusy}>
                     <RefreshCw size={15} aria-hidden="true" /> 저장된 이미지 다시 분석
