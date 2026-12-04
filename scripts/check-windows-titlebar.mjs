@@ -11,21 +11,26 @@ async function checkWindow(win) {
   for (const maximized of [false, true]) {
     if (maximized) win.maximize();
     for (const dark of [false, true]) {
+      const expectedColor = dark ? 'rgb(28, 28, 28)' : 'rgb(25, 33, 55)';
       const state = await evaluate(`(async () => {
         const toggle = document.querySelector('.theme-toggle');
         if (toggle.getAttribute('aria-pressed') !== '${dark}') toggle.click();
-        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const header = document.querySelector('.topbar');
+        const deadline = performance.now() + 3000;
+        while (getComputedStyle(header).backgroundColor !== '${expectedColor}' && performance.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
         const overlay = navigator.windowControlsOverlay;
         const rect = overlay.getTitlebarAreaRect();
         return {
           visible: overlay.visible, right: rect.right, height: rect.height, width: innerWidth,
-          controlsEnd: document.querySelector('.account-button').getBoundingClientRect().right,
-          surface: getComputedStyle(document.querySelector('.topbar')).backgroundColor
+          controlsEnd: document.querySelector('.topbar-end > .account-control:last-child > button').getBoundingClientRect().right,
+          surface: getComputedStyle(header).backgroundColor
         };
       })()`);
       assert.equal(win.isMaximized(), maximized);
       assert.equal(state.visible, true);
-      assert.equal(state.surface, dark ? 'rgb(28, 28, 28)' : 'rgb(25, 33, 55)');
+      assert.equal(state.surface, expectedColor);
       assert(state.height >= 45 && state.height <= 55, JSON.stringify(state));
       assert(state.width - state.right > 90 && state.controlsEnd <= state.right, JSON.stringify(state));
 
