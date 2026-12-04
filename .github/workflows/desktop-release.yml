@@ -47,6 +47,26 @@ jobs:
       - if: runner.os != 'macOS'
         run: npm run desktop:package
       - run: node scripts/check-desktop.mjs
+      - name: Verify native Windows caption buttons against the app theme
+        if: runner.os == 'Windows'
+        run: |
+          npm run build:public
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $preview = Start-Process node -ArgumentList 'node_modules/vite/bin/vite.js','preview','--outDir','dist-public','--host','127.0.0.1','--port','4174','--strictPort' -PassThru
+          try {
+            $env:DI_DDAK_DEV_SERVER_URL = 'http://127.0.0.1:4174/'
+            $ready = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              try { $ready = (Invoke-WebRequest $env:DI_DDAK_DEV_SERVER_URL).StatusCode -eq 200 } catch {}
+              if ($ready) { break }
+              Start-Sleep 1
+            }
+            if (!$ready) { throw 'Windows test renderer did not start' }
+            node node_modules/electron/cli.js scripts/check-windows-titlebar.mjs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Stop-Process -Id $preview.Id -ErrorAction SilentlyContinue
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}

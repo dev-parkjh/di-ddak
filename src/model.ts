@@ -67,6 +67,7 @@ export type TierStandingsSnapshot = Pick<DeckView, 'standings' | 'checkedSources
 
 export type Scanner = {
   platform: string;
+  setTitleBarTheme?(dark: boolean): Promise<void>;
   decks(color: Color | ''): Promise<DeckView>;
   usePublicTier?(payload: string): Promise<boolean>;
   openDeckSource(url: string): Promise<void>;

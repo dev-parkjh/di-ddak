@@ -162,19 +162,29 @@ async function reviewWithCodex(session, choice, signal, progress) {
   }
 }
 
+function windowsTitleBar(dark) {
+  return { color: dark ? '#1c1c1c' : '#192137', symbolColor: dark ? '#b9b9b9' : '#c0c9dd', height: 52 };
+}
+
 function createWindow() {
   window = new BrowserWindow({
     title: '디딱', width: 1320, height: 880, minWidth: 800, minHeight: 630,
     show: false,
     ...(process.platform === 'darwin'
       ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 19 } }
-      : { titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: '#ebeff9', height: 52 } }),
+      : { titleBarStyle: 'hidden', titleBarOverlay: process.platform === 'win32'
+        ? windowsTitleBar(nativeTheme.shouldUseDarkColors)
+        : { color: '#00000000', symbolColor: '#ebeff9', height: 52 } }),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1c' : '#f4f5f8',
     webPreferences: {
       preload: fileURLToPath(new URL('./preload.cjs', import.meta.url)),
       contextIsolation: true, nodeIntegration: false, sandbox: true
     }
   });
+  if (process.platform === 'win32') {
+    window.setAutoHideMenuBar(true);
+    window.setMenuBarVisibility(false);
+  }
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => { if (!isAppPage(event.url)) event.preventDefault(); });
   window.webContents.on('will-redirect', (event) => event.preventDefault());
@@ -184,6 +194,9 @@ function createWindow() {
 }
 
 handle('initial', () => ({ catalog: catalogInfo(), result: result() }));
+handle('windows-title-bar-theme', dark => {
+  if (process.platform === 'win32' && typeof dark === 'boolean') window.setTitleBarOverlay(windowsTitleBar(dark));
+});
 handle('open-backup-website', () => shell.openExternal(pagesURL));
 handle('cloud-available', () => true);
 handle('cloud-login', async () => {

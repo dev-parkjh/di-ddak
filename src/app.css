@@ -820,6 +820,11 @@ td.card-id { font-weight: 650; color: var(--accent); white-space: nowrap; font-v
 .topbar :is(button, input, select) { -webkit-app-region: no-drag; }
 .topbar.mac-titlebar { --topbar-start-inset: 92px; }
 .topbar.overlay-titlebar { --topbar-end-inset: 152px; }
+@media (display-mode: window-controls-overlay) {
+  .topbar.overlay-titlebar {
+    --topbar-end-inset: max(12px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 140px)) + 12px));
+  }
+}
 .account-control { -webkit-app-region: no-drag; }
 .workspace-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .workspace-link, .account-button, .workspace-width-toggle, .theme-toggle {

@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 const invoke = (channel) => (...args) => ipcRenderer.invoke(channel, ...args);
 contextBridge.exposeInMainWorld('scanner', {
   platform: process.platform,
+  ...(process.platform === 'win32' && { setTitleBarTheme: invoke('windows-title-bar-theme') }),
   decks: invoke('decks'),
   usePublicTier: invoke('use-public-tier'),
   openDeckSource: invoke('open-deck-source'),

@@ -55,6 +55,7 @@
   let theme = $state(readTheme());
   const systemDark = new MediaQuery('(prefers-color-scheme: dark)');
   const darkMode = $derived(theme === null ? systemDark.current : theme === 'dark');
+  $effect(() => { void api.setTitleBarTheme?.(darkMode); });
   let sidebarCollapsed = $state(readCollapsed(sidebarPreference));
   let scanSectionCollapsed = $state({
     instructions: readCollapsed(scanSectionPreferences.instructions),
